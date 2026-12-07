@@ -1,6 +1,6 @@
 # Trust Computation
 
-**Version**: 2.4 (draft)
+**Version**: 2.5
 **Status**: Stable
 
 ---

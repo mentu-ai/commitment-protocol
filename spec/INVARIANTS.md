@@ -112,6 +112,19 @@ of the run outranks completeness of the audit at this boundary.
 
 ---
 
+## Declared regimes (2.5)
+
+This is a rule about readers, not a seventh invariant. A ledger's rows do not
+change, but what they are read to mean can: a reader that stops applying rows it
+would once have applied computes a different state from the same bytes. From 2.5,
+a change of reader rules is recorded in the ledger as a `regime` marker, at the
+point from which the ledger's writers rely on it, and every computed state names
+the rules it was computed under. A ledger with no marker is read by the rules its
+reader chooses, and the reader says which. See [LEDGER.md](./LEDGER.md) §Regime,
+profile and governance markers and [PROTOCOL.md](./PROTOCOL.md) §Reader rules.
+
+---
+
 ## Enforcement
 
 | Invariant | Level | Failure |

@@ -1,6 +1,6 @@
 # The Commitment Protocol
 
-**Version**: 2.3
+**Version**: 2.5
 **Status**: Stable
 
 ---
@@ -103,6 +103,12 @@ Full schema in [LEDGER.md](./LEDGER.md).
 **Direct close**: `claimed` → `closed` still permitted for backwards compatibility.
 
 **Review flow**: `claimed` → `in_review` → `closed` recommended for agent workflows.
+
+**Leases (2.5)**: a claim may carry a lease. When the lease ends, the state does
+not change: the commitment stays `claimed`, with a holder whose lease has ended,
+until another actor takes it over, the holder renews it, or it is released. A
+reader reports the lease and never writes for the holder. See
+[LEDGER.md](./LEDGER.md) §Acceptance fields.
 
 ---
 
@@ -286,9 +292,13 @@ Every operation follows this structure:
 
 ### State
 - Cannot `claim` a closed commitment
-- Cannot `claim` a commitment claimed by another actor
+- Cannot `claim` a commitment claimed by another actor, unless that holder's
+  lease has ended and the claim names the holder's claim in `takes_over` (2.5)
+- Cannot `claim` with a `generation` other than the computed one (2.5)
 - Cannot `close` without evidence
-- Cannot `release` if not owner
+- Cannot `release` if not owner, except to decline an open commitment
+  (`disposition: refused`) or to record that a lease ended (`disposition:
+  expired`) (2.5)
 - Cannot `submit` if not owner (v2.3)
 
 ### References (v2.3)
@@ -297,6 +307,10 @@ Every operation follows this structure:
 - An evidence ID in any other namespace (a CIR signal, a URL, a commit) is
   recorded but not resolved by the ledger; its verification belongs to a
   verifier that can reach it
+- A typed reference with `ns: ledger` (2.5) MUST name an earlier row. One that
+  names a later row, or the row that carries it, is `E_REF_FORWARD`
+- A legacy evidence string outside the ledger's prefixes is untyped (2.5): it is
+  recorded, and it establishes nothing
 
 ### Integrity
 - IDs are globally unique within workspace
@@ -315,6 +329,120 @@ See [INVARIANTS.md](./INVARIANTS.md) for the full invariant specification.
 ## State Computation
 
 State is computed by replaying operations. Never stored.
+
+### Replay (2.5)
+
+Replay is a fold over the ledger's rows in append order. Each row either is
+**admitted**, and then changes the state as the table says, or is **not
+admitted**, and then changes nothing and is reported with the code that a
+governed writer would have returned. Two replays of the same ledger at the same
+as-of time give the same answer.
+
+| Row | Admitted when | Effect |
+|-----|---------------|--------|
+| `commit` | its `id` is new | the commitment exists, `open`, with no holder |
+| `claim` by an actor, no holder | the commitment is `open` | `claimed`; that actor holds it; generation + 1 |
+| `claim` by the holder | the commitment is `claimed` or `in_review` | the lease is renewed; same generation |
+| `claim` by another actor | the commitment is `claimed`, the holder's lease had ended at this row's `ts`, and `takes_over` names the holder's latest claim | `claimed`; the new actor holds it; generation + 1 |
+| `claim` stating a `generation` | it equals the one this row would get | as above; otherwise `E_STALE_GENERATION` |
+| `release` by the holder | the commitment is `claimed` or `in_review` | `open`, no holder |
+| `release`, `disposition: refused`, by an actor that is not the holder | the commitment is `open` | none: a decline is recorded |
+| `release`, `disposition: expired`, by any actor | the commitment is `claimed` and the holder's lease had ended at this row's `ts` | `open`, no holder |
+| `annotate`, kind `progress`, by the holder, with `lease_until` | the commitment is `claimed` | the lease is renewed |
+| `submit` by the holder | the commitment is `claimed` | `in_review`; its evidence is kept as the submission's |
+| `approve` | the commitment is `in_review` | `closed`, on the submission's evidence |
+| `reopen` | the commitment is `in_review` or `closed` | `claimed` if it has a holder, else `open` |
+| `close` | the commitment is not `closed`, and the row carries evidence (`evidence`, `evidence_refs` or `duplicate_of`) | `closed`, with the row's outcome |
+
+Any other row that names the commitment is not admitted: a claim on a closed
+commitment (`E_ALREADY_CLOSED`), a claim on a live holding
+(`E_ALREADY_CLAIMED`), a release or a submission by someone who does not hold it
+(`E_NOT_OWNER`), a close without evidence (`E_MISSING_FIELD`), an approval or a
+reopening from a state that does not allow it (`E_CONSTRAINT_VIOLATED`), a second
+commit under an ID already used (`E_DUPLICATE_ID`). A row that names a commitment
+no `commit` row created is reported apart (`E_REF_NOT_FOUND`). Annotations other
+than `progress` never change state.
+
+A claim written before leases existed has no lease. Under a `regime` marker that
+states `legacy_lease_until`, such a claim written before the marker reads as
+leased until that time.
+
+**Output.** For each commitment, replay returns:
+
+```json
+{
+  "id": "cmt_e5f6g7h8",
+  "state": "claimed",
+  "holder": "agent:claude",
+  "generation": 2,
+  "lease_until": "2026-12-07T19:45:00Z",
+  "lease": "ended",
+  "outcome": null,
+  "evidence_refs": [],
+  "attainment": null,
+  "inadmissible": [{"id": "op_xxxxxxxx", "op": "claim", "code": "E_ALREADY_CLAIMED"}],
+  "as_of_head": "815fd202…",
+  "as_of_time": "2026-12-07T20:00:00Z",
+  "reader_rules": "2.5",
+  "gaps": ["unhashed_rows"]
+}
+```
+
+- `holder` is the actor that holds the commitment, or that held it when it
+  closed.
+- `lease` is `none`, `live` or `ended`, computed against `as_of_time`.
+  **`as_of_time` is an input to replay.** A reader that does not receive one uses
+  the present and says which time it used.
+- `as_of_head` is the hash of the last hashed row read.
+- `attainment` is computed for a closed commitment and is never written:
+  - `unknown`: no typed reference, or a `ledger` reference that does not resolve;
+  - `cited`: at least one typed reference, and every `ledger` reference resolves
+    to an earlier row;
+  - `verified`: cited, and an `outcome` record with `value: established`, by an
+    actor other than the one that closed the commitment or last held it, names
+    the closure or the commitment.
+- `gaps` is what the answer does not rest on. The list is closed:
+
+| Gap | Meaning |
+|-----|---------|
+| `unhashed_rows` | The answer rests on at least one row without a hash, whose content cannot be checked |
+| `detached_rows` | It rests on a hashed row the chain does not place (LEDGER.md §Verdict and coverage) |
+| `inadmissible_rows` | At least one row naming this commitment was not admitted |
+| `untyped_refs` | Its evidence includes an untyped reference |
+| `unresolved_refs` | Its evidence includes a reference the ledger did not resolve: any namespace but `ledger`, or a `ledger` reference that names no earlier row |
+| `no_regime_marker` | The ledger carries no `regime` marker, so the rules applied were the reader's choice |
+| `ungoverned` | The ledger never declared a governing key |
+
+`partial_replica`, `unwitnessed_suffix` and `unauthenticated_authority` are
+reserved for later versions.
+
+The reference implementation is `tools/replay_state.py`.
+
+### Reader rules (2.5)
+
+These rules are version `2.5`. A ledger records that its writers rely on them
+with a `regime` marker (LEDGER.md §Regime, profile and governance markers).
+
+1. A row that is not admitted changes nothing and is reported.
+2. A legacy evidence string with a ledger prefix reads as a `ledger` reference.
+   Any other legacy string is untyped and establishes nothing.
+3. A close without an `outcome` reads as outcome unknown, unless it carries
+   `duplicate_of`, which reads as `duplicate`. A release without a `disposition`
+   reads as disposition unknown.
+4. A claim without a `generation` gets the computed one. A claim without a
+   `lease_until` has no lease, unless the governing regime states
+   `legacy_lease_until` and the claim precedes that marker.
+5. A row without a hash, before the unhashed lane was closed, is read, and every
+   answer that rests on it carries the gap `unhashed_rows`. After the lane was
+   closed, such a row is not admitted (`E_CHAIN_BROKEN`).
+6. Every answer states its `as_of_head`, its `as_of_time`, its `reader_rules`
+   and its gaps.
+
+Rule 1 changes computed state where a ledger holds a row that an earlier reader
+would have applied. That is why a change of reader rules is declared in the
+ledger and never applied in silence.
+
+The v2.3 function, for reference:
 
 ```python
 def compute_state(ledger, commitment_id):
@@ -346,6 +474,9 @@ def compute_state(ledger, commitment_id):
 
     return state
 ```
+
+It applies every row. On a ledger with no row that the table above would refuse,
+it and the 2.5 replay agree on state and holder.
 
 ---
 
@@ -386,6 +517,10 @@ has since changed).
 | `E_CONSTRAINT_VIOLATED` | Constraint not satisfied |
 | `E_CHAIN_BROKEN` | Merkle chain integrity violation |
 | `E_CITATION_REQUIRED` | Signal kind requires trace.parent |
+| `E_REF_FORWARD` | A `ledger` evidence reference names a later row, or the row that carries it (2.5) |
+| `E_STALE_GENERATION` | A claim states a generation other than the computed one, or takes over a claim that is not the holder's latest (2.5) |
+| `E_VERIFIER_NOT_INDEPENDENT` | On a governed ledger, an `outcome` record written by the actor that closed or held the commitment (2.5) |
+| `E_CRITERIA_MISMATCH` | On a governed ledger, an acceptance that names criteria other than those pinned at commit (2.5) |
 | `E_REPLAY_DIVERGED` | Strict replay found a recorded call that no longer reproduces (missing/mutated response blob) — pinned to the first divergent call |
 
 ---
@@ -447,13 +582,31 @@ A conforming v2.2 implementation MUST, **where it implements an execution plane*
 An implementation without an execution plane (commitment-only) remains conformant
 without items 11–13.
 
+A conforming 2.5 implementation additionally MUST:
+
+14. Preserve every field of a row it reads, including fields it does not know,
+    and never fill an absent optional field with a default
+15. Read typed evidence references, resolve `ledger` references backwards only
+    (`E_REF_FORWARD`), and read an untyped legacy string as establishing nothing
+16. Compute a claim's generation by replay, and refuse a takeover of a holding
+    whose lease has not ended
+17. Compute state by the replay of §Replay: a row that is not admitted changes
+    nothing and is reported
+18. Return state with `as_of_head`, `as_of_time`, `reader_rules` and `gaps`, and
+    never a bare state
+19. Write a `regime` marker when it starts relying on reader rules that differ
+    from those the ledger's earlier rows were written under
+
+A conforming 2.5 implementation SHOULD record the operations it refuses
+(`op_refused`) when the ledger is governed.
+
 A conforming implementation SHOULD:
 1. Compute mechanical trust scores
 2. Support semantic context and relations
 3. Support sync scope configuration
 
 Two implementations are compatible if:
-- Given identical ledger, they compute identical state
+- Given identical ledger and as-of time, they compute identical state
 - Given identical operation, they produce identical validation result
 - Given identical signal content, they compute identical hash
 

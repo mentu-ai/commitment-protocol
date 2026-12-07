@@ -1,6 +1,6 @@
 # OKF and the x-mentu Profile
 
-**Version**: 0.2 (draft; adds `x-mentu.held_by`)
+**Version**: 0.2 (adds `x-mentu.held_by`)
 **Status**: Draft
 **Compatibility**: OKF 0.1 (GoogleCloudPlatform/knowledge-catalog)
 

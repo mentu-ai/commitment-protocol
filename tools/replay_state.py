@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""Reference replay for the Commitment Protocol (spec/PROTOCOL.md, Replay, 2.5).
+
+Folds a ledger's rows in append order into the state of each commitment. A row
+is either admitted, and changes the state as the specification's table says, or
+it is not admitted: then it changes nothing and is reported with the code a
+governed writer would have returned.
+
+Every answer says what it rests on: the head and the time it was computed
+against, the reader rules, and its gaps. The time is an input, because a lease
+is live or ended only against a time.
+
+Rows are read as plain JSON objects, so a field this reader does not know is
+kept out of the way and never dropped from the ledger. Both spellings in use are
+read: the specification's (`payload.target`, a string `payload.evidence`) and the
+Mentu engine's (`semantic.entities[0]`, a list).
+
+Usage:
+  python3 replay_state.py PATH                      # a summary, as of now
+  python3 replay_state.py --json PATH               # every commitment
+  python3 replay_state.py --as-of 2026-12-07T20:00:00Z --json PATH
+  python3 replay_state.py --commitment cmt_e5f6g7h8 --json PATH
+
+Exit status: 0 when the ledger was read; 64 on a usage error. This tool reports
+state. It does not verify the chain: run verify_ledger.py for that.
+"""
+import datetime
+import importlib.util
+import json
+import pathlib
+import sys
+
+READER_RULES = "2.5"
+LEDGER_PREFIXES = ("mem_", "cmt_", "op_", "ann_")
+
+_spec = importlib.util.spec_from_file_location(
+    "verify_ledger", pathlib.Path(__file__).resolve().parent / "verify_ledger.py")
+verify_ledger = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(verify_ledger)
+
+
+def parse_time(value):
+    """An RFC 3339 UTC time, or None when it cannot be read."""
+    if not isinstance(value, str) or not value:
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed
+
+
+def format_time(moment):
+    return moment.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _payload(row):
+    payload = row.get("payload")
+    return payload if isinstance(payload, dict) else {}
+
+
+def _target(row):
+    """The commitment a row names, in either spelling."""
+    payload = _payload(row)
+    for key in ("commitment", "target"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return value
+    semantic = row.get("semantic")
+    if isinstance(semantic, dict):
+        entities = semantic.get("entities")
+        if isinstance(entities, list) and entities and isinstance(entities[0], str):
+            return entities[0]
+    return None
+
+
+def evidence_refs(payload):
+    """Typed references of a row, with legacy strings read by reader rule 2."""
+    refs = []
+    typed = payload.get("evidence_refs")
+    if isinstance(typed, list):
+        for ref in typed:
+            if isinstance(ref, dict) and isinstance(ref.get("ns"), str) and "id" in ref:
+                refs.append(dict(ref))
+    legacy = payload.get("evidence")
+    legacy = [legacy] if isinstance(legacy, str) else (legacy if isinstance(legacy, list) else [])
+    known = {(r.get("ns"), r.get("id")) for r in refs}
+    for item in legacy:
+        if not isinstance(item, str) or not item:
+            continue
+        ns = "ledger" if item.startswith(LEDGER_PREFIXES) else "untyped"
+        if (ns, item) not in known:
+            refs.append({"ns": ns, "id": item})
+            known.add((ns, item))
+    duplicate = payload.get("duplicate_of")
+    if isinstance(duplicate, str) and duplicate and ("ledger", duplicate) not in known:
+        refs.append({"ns": "ledger", "id": duplicate})
+    return refs
+
+
+def _has_evidence(payload):
+    evidence = payload.get("evidence")
+    if isinstance(evidence, str) and evidence:
+        return True
+    if isinstance(evidence, list) and any(isinstance(e, str) and e for e in evidence):
+        return True
+    if isinstance(payload.get("evidence_refs"), list) and payload["evidence_refs"]:
+        return True
+    return isinstance(payload.get("duplicate_of"), str) and bool(payload["duplicate_of"])
+
+
+class Commitment:
+    def __init__(self, row, line):
+        self.id = row.get("id")
+        self.line = line
+        self.state = "open"
+        self.holder = None            # who holds it, or held it when it closed
+        self.generation = 0
+        self.lease_until = None       # text, as written
+        self.lease_legacy = False     # set by a regime's legacy_lease_until
+        self.holding_claim = None     # id of the holder's latest claim
+        self.outcome = None
+        self.closed_by = None
+        self.close_id = None
+        self.close_line = None
+        self.close_refs = []
+        self.submitted = None         # payload of the open submission
+        self.inadmissible = []
+        self.declines = []
+        self.established_by = []      # actors of outcome records with value established
+        self.lines = {line}           # every line this answer rests on
+
+    def lease_ended_at(self, moment):
+        """Whether the holder's lease had ended at a time. No lease never ends."""
+        until = parse_time(self.lease_until)
+        return until is not None and moment is not None and moment >= until
+
+
+def replay(path, as_of=None):
+    """Replay a ledger. Returns {"summary": ..., "commitments": [...]}."""
+    as_of_given = as_of is not None
+    as_of = as_of or datetime.datetime.now(datetime.timezone.utc)
+
+    commitments = {}
+    order = []
+    seen_ids = {}                 # id -> line of the first row that carries it
+    hashed_rows = []              # (line, hash, prevHash)
+    unhashed_lines = set()
+    lane_closed_at = None         # line from which a row without a hash is a violation
+    regimes = []
+    governed = False
+    orphans = []
+    violations = []
+    head = None
+    unreadable = 0
+
+    def refuse(commitment, row, code):
+        commitment.inadmissible.append({"id": row.get("id"), "op": row.get("op"), "code": code})
+
+    with open(path, "r", errors="replace") as handle:
+        for line, text in enumerate(handle, 1):
+            text = text.strip()
+            if not text:
+                continue
+            try:
+                row = json.loads(text)
+            except json.JSONDecodeError:
+                unreadable += 1
+                continue
+            if not isinstance(row, dict):
+                unreadable += 1
+                continue
+
+            payload = _payload(row)
+            kind = payload.get("kind")
+            op = row.get("op")
+            actor = row.get("actor")
+            row_id = row.get("id")
+            moment = parse_time(row.get("ts"))
+
+            if row.get("hash"):
+                hashed_rows.append((line, row["hash"], row.get("prevHash")))
+                head = row["hash"]
+            else:
+                if lane_closed_at is not None:
+                    # Reader rule 5: after the lane was closed, such a row is not read.
+                    violations.append({"line": line, "id": row_id, "op": op, "code": "E_CHAIN_BROKEN"})
+                    target = _target(row) if op != "commit" else None
+                    if target in commitments:
+                        refuse(commitments[target], row, "E_CHAIN_BROKEN")
+                    continue
+                unhashed_lines.add(line)
+
+            if op == "annotate" and kind == "lane_cutover":
+                lane_closed_at = line
+            if op == "annotate" and kind == "governance":
+                governed = True
+            if op == "annotate" and kind == "regime":
+                body = payload.get("regime") if isinstance(payload.get("regime"), dict) else {}
+                regimes.append({"line": line, "id": row_id,
+                                "spec_version": body.get("spec_version"),
+                                "reader_rules_version": body.get("reader_rules_version"),
+                                "closes_unhashed_lane": bool(body.get("closes_unhashed_lane")),
+                                "legacy_lease_until": body.get("legacy_lease_until")})
+                if body.get("closes_unhashed_lane"):
+                    lane_closed_at = line
+                legacy_until = body.get("legacy_lease_until")
+                if parse_time(legacy_until) is not None:
+                    # Reader rule 4: holdings without a lease, from before this marker.
+                    for held in commitments.values():
+                        if held.state in ("claimed", "in_review") and held.lease_until is None:
+                            held.lease_until = legacy_until
+                            held.lease_legacy = True
+                            held.lines.add(line)
+
+            if op == "commit":
+                if row_id in seen_ids:
+                    if row_id in commitments:
+                        refuse(commitments[row_id], row, "E_DUPLICATE_ID")
+                else:
+                    commitments[row_id] = Commitment(row, line)
+                    order.append(row_id)
+                if isinstance(row_id, str):
+                    seen_ids.setdefault(row_id, line)
+                continue
+
+            if isinstance(row_id, str):
+                seen_ids.setdefault(row_id, line)
+
+            if op not in ("claim", "release", "submit", "approve", "reopen", "close", "annotate"):
+                continue
+            target = _target(row)
+            if op == "annotate" and kind not in ("progress", "outcome"):
+                continue
+            c = commitments.get(target)
+            if c is None:
+                if op == "annotate" and kind == "outcome":
+                    # An outcome record may name a closure; find its commitment.
+                    c = next((x for x in commitments.values() if x.close_id == target), None)
+                if c is None:
+                    if op != "annotate":
+                        orphans.append({"line": line, "id": row_id, "op": op, "names": target,
+                                        "code": "E_REF_NOT_FOUND"})
+                    continue
+
+            if op == "claim":
+                stated = payload.get("generation")
+                if c.state == "closed":
+                    refuse(c, row, "E_ALREADY_CLOSED")
+                    continue
+                if c.holder is None or c.state == "open":
+                    expected = c.generation + 1
+                    if stated is not None and stated != expected:
+                        refuse(c, row, "E_STALE_GENERATION")
+                        continue
+                    c.state, c.holder, c.generation = "claimed", actor, expected
+                elif c.holder == actor:
+                    if stated is not None and stated != c.generation:
+                        refuse(c, row, "E_STALE_GENERATION")
+                        continue
+                else:
+                    takes_over = payload.get("takes_over")
+                    if c.state != "claimed" or not c.lease_ended_at(moment) or not takes_over:
+                        refuse(c, row, "E_ALREADY_CLAIMED")
+                        continue
+                    expected = c.generation + 1
+                    if takes_over != c.holding_claim or (stated is not None and stated != expected):
+                        refuse(c, row, "E_STALE_GENERATION")
+                        continue
+                    c.holder, c.generation = actor, expected
+                c.holding_claim = row_id
+                c.lease_until = payload.get("lease_until") if parse_time(payload.get("lease_until")) else None
+                c.lease_legacy = False
+                c.lines.add(line)
+
+            elif op == "release":
+                disposition = payload.get("disposition")
+                if c.holder == actor and c.state in ("claimed", "in_review"):
+                    pass
+                elif disposition == "refused" and c.state == "open":
+                    c.declines.append({"id": row_id, "by": actor})
+                    c.lines.add(line)
+                    continue
+                elif disposition == "expired" and c.state == "claimed" and c.lease_ended_at(moment):
+                    pass
+                else:
+                    refuse(c, row, "E_ALREADY_CLOSED" if c.state == "closed" else "E_NOT_OWNER")
+                    continue
+                c.state, c.holder, c.holding_claim = "open", None, None
+                c.lease_until, c.lease_legacy, c.submitted = None, False, None
+                c.lines.add(line)
+
+            elif op == "annotate" and kind == "progress":
+                if c.holder == actor and c.state == "claimed" and parse_time(payload.get("lease_until")):
+                    c.lease_until = payload["lease_until"]
+                    c.lease_legacy = False
+                    c.lines.add(line)
+
+            elif op == "annotate" and kind == "outcome":
+                if payload.get("value") == "established" and target in (c.id, c.close_id):
+                    c.established_by.append(actor)
+                    c.lines.add(line)
+
+            elif op == "submit":
+                if c.state == "closed":
+                    refuse(c, row, "E_ALREADY_CLOSED")
+                elif c.state != "claimed" or c.holder != actor:
+                    refuse(c, row, "E_NOT_OWNER")
+                else:
+                    c.state, c.submitted = "in_review", {"id": row_id, "line": line, "payload": payload}
+                    c.lines.add(line)
+
+            elif op == "approve":
+                if c.state != "in_review":
+                    refuse(c, row, "E_ALREADY_CLOSED" if c.state == "closed" else "E_CONSTRAINT_VIOLATED")
+                else:
+                    submitted = c.submitted or {}
+                    c.state, c.closed_by, c.close_id, c.close_line = "closed", actor, row_id, line
+                    c.close_refs = evidence_refs(submitted.get("payload", {})) + evidence_refs(payload)
+                    c.outcome = payload.get("outcome")
+                    c.established_by = []
+                    c.lines.add(line)
+
+            elif op == "reopen":
+                if c.state not in ("in_review", "closed"):
+                    refuse(c, row, "E_CONSTRAINT_VIOLATED")
+                else:
+                    c.state = "claimed" if c.holder else "open"
+                    c.outcome = c.closed_by = c.close_id = c.close_line = c.submitted = None
+                    c.close_refs, c.established_by = [], []
+                    c.lines.add(line)
+
+            elif op == "close":
+                if c.state == "closed":
+                    refuse(c, row, "E_ALREADY_CLOSED")
+                elif not _has_evidence(payload):
+                    refuse(c, row, "E_MISSING_FIELD")
+                else:
+                    c.state, c.closed_by, c.close_id, c.close_line = "closed", actor, row_id, line
+                    c.close_refs = evidence_refs(payload)
+                    outcome = payload.get("outcome")
+                    if outcome is None and payload.get("duplicate_of"):
+                        outcome = "duplicate"
+                    c.outcome = outcome
+                    c.established_by = []
+                    c.submitted = None
+                    c.lines.add(line)
+
+    placement = verify_ledger.placement(hashed_rows)
+    detached_lines = {line for line, where in placement.items() if where == "detached"}
+
+    results = []
+    for cid in order:
+        c = commitments[cid]
+        gaps = []
+        if c.lines & unhashed_lines:
+            gaps.append("unhashed_rows")
+        if c.lines & detached_lines:
+            gaps.append("detached_rows")
+        if c.inadmissible:
+            gaps.append("inadmissible_rows")
+
+        attainment = None
+        refs = c.close_refs if c.state == "closed" else []
+        if c.state == "closed":
+            typed = [r for r in refs if r.get("ns") != "untyped"]
+            unresolved_ledger = [r for r in typed if r.get("ns") == "ledger"
+                                 and not (r.get("id") in seen_ids and seen_ids[r["id"]] < c.close_line)]
+            if any(r.get("ns") == "untyped" for r in refs):
+                gaps.append("untyped_refs")
+            if unresolved_ledger or any(r.get("ns") != "ledger" for r in typed):
+                gaps.append("unresolved_refs")
+            if not typed or unresolved_ledger:
+                attainment = "unknown"
+            elif any(actor not in (c.closed_by, c.holder) for actor in c.established_by):
+                attainment = "verified"
+            else:
+                attainment = "cited"
+        if not regimes:
+            gaps.append("no_regime_marker")
+        if not governed:
+            gaps.append("ungoverned")
+
+        if c.state in ("claimed", "in_review") and c.holder is not None:
+            lease = "none" if c.lease_until is None else ("ended" if c.lease_ended_at(as_of) else "live")
+        else:
+            lease = None
+        results.append({
+            "id": c.id,
+            "state": c.state,
+            "holder": c.holder,
+            "generation": c.generation,
+            "lease_until": c.lease_until if lease else None,
+            "lease": lease,
+            "lease_from_regime": bool(c.lease_legacy) if lease else False,
+            "outcome": c.outcome if c.state == "closed" else None,
+            "evidence_refs": refs,
+            "attainment": attainment,
+            "inadmissible": c.inadmissible,
+            "declines": c.declines,
+            "as_of_head": head,
+            "as_of_time": format_time(as_of),
+            "reader_rules": READER_RULES,
+            "gaps": gaps,
+        })
+
+    by_state = {}
+    for item in results:
+        by_state[item["state"]] = by_state.get(item["state"], 0) + 1
+    summary = {
+        "path": str(path),
+        "reader_rules": READER_RULES,
+        "as_of_time": format_time(as_of),
+        "as_of_time_given": as_of_given,
+        "as_of_head": head,
+        "commitments": len(results),
+        "by_state": by_state,
+        "leases": {key: sum(1 for item in results if item["lease"] == key) for key in ("none", "live", "ended")},
+        "with_inadmissible_rows": sum(1 for item in results if item["inadmissible"]),
+        "inadmissible_rows": sum(len(item["inadmissible"]) for item in results),
+        "orphans": orphans,
+        "violations": violations,
+        "regimes": regimes,
+        "governed": governed,
+        "unreadable_lines": unreadable,
+    }
+    return {"summary": summary, "commitments": results}
+
+
+def main():
+    argv = sys.argv[1:]
+    as_json = "--json" in argv
+    argv = [a for a in argv if a != "--json"]
+    as_of = None
+    only = None
+    for flag in ("--as-of", "--commitment"):
+        if flag in argv:
+            i = argv.index(flag)
+            value = argv[i + 1] if i + 1 < len(argv) else ""
+            del argv[i:i + 2]
+            if flag == "--as-of":
+                as_of = parse_time(value)
+                if as_of is None:
+                    print(f"--as-of needs an RFC 3339 time, got {value!r}", file=sys.stderr)
+                    sys.exit(64)
+            else:
+                only = value
+    if len(argv) != 1:
+        print("usage: replay_state.py [--json] [--as-of TIME] [--commitment ID] PATH", file=sys.stderr)
+        sys.exit(64)
+    result = replay(argv[0], as_of)
+    if only is not None:
+        result["commitments"] = [c for c in result["commitments"] if c["id"] == only]
+    if as_json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return
+    s = result["summary"]
+    print(f"Ledger: {s['path']}  (reader rules {s['reader_rules']})")
+    print(f"  as of                : {s['as_of_time']}"
+          + ("" if s["as_of_time_given"] else "  (no --as-of given: the present)"))
+    print(f"  head                 : {(s['as_of_head'] or 'none')[:16]}")
+    print(f"  commitments          : {s['commitments']}  "
+          + ", ".join(f"{k} {v}" for k, v in sorted(s["by_state"].items())))
+    print(f"  leases               : {s['leases']['live']} live, {s['leases']['ended']} ended, "
+          f"{s['leases']['none']} without a lease")
+    print(f"  rows not admitted    : {s['inadmissible_rows']} on {s['with_inadmissible_rows']} commitments")
+    print(f"  rows naming no commitment: {len(s['orphans'])}")
+    print(f"  rows without a hash after the lane closed: {len(s['violations'])}")
+    print(f"  regime markers       : {len(s['regimes'])}"
+          + ("" if s["regimes"] else "  (none: the rules applied are this reader's choice)"))
+    print(f"  governed             : {'yes' if s['governed'] else 'no'}")
+    if s["unreadable_lines"]:
+        print(f"  lines that are not JSON objects: {s['unreadable_lines']}")
+
+
+if __name__ == "__main__":
+    main()

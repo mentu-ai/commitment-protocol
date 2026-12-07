@@ -112,6 +112,35 @@ State machine:
 
 ---
 
+## Acceptance (2.5)
+
+Since 2.5 a ledger can say what a closure rests on, who holds a commitment and
+until when, and how a holding or a commitment ended. Every one of these fields is
+optional, and an absent field means "not stated".
+
+| Field | What it says |
+|-------|--------------|
+| `evidence_refs` | Evidence by namespace: a row of this ledger, a commit, a URL, a Monitor Protocol observation |
+| `claim.generation`, `lease_until`, `takes_over` | Which holding this is, when it ends, and which ended holding it takes over |
+| `annotate` of kind `progress` | What changed and what is next; from the holder it renews the lease |
+| `release.disposition` | `relinquished`, `blocked`, `refused`, `expired` or `interrupted` |
+| `close.outcome` | `fulfilled`, `not_fulfilled`, `withdrawn`, `superseded` or `duplicate` |
+| `commit.work_ref`, `criteria`, `plan` | What the work is, what "done" meant, and which observation would settle it |
+
+Replay says what it does not know. A row that the rules do not admit changes
+nothing and is reported. Every computed state carries the head and the time it
+was computed against, the reader rules, and its gaps.
+[tools/replay_state.py](./tools/replay_state.py) is the reference, and
+[examples/acceptance-ledger.jsonl](./examples/acceptance-ledger.jsonl) is a
+ledger that uses the fields.
+
+A change in how rows are read is written into the ledger as a `regime` marker,
+so a reader can tell which rules a row was written under.
+
+[Acceptance fields →](./spec/LEDGER.md) · [Replay and reader rules →](./spec/PROTOCOL.md)
+
+---
+
 ## Mechanical Trust
 
 Trust is computed from observation, never self-reported. Seven weighted signals (exit code, test pass rate, context utilization, completion detection, duration, error state, evidence depth) produce a confidence score between 0 and 1.
@@ -247,11 +276,11 @@ The ledger is the source of truth. State is always computed by replaying it. Not
 
 | Spec | What it covers |
 |------|---------------|
-| [PROTOCOL.md](./spec/PROTOCOL.md) | Nine operations, state machine, signal envelope, conformance |
-| [LEDGER.md](./spec/LEDGER.md) | EpistemicSignal schema, hash algorithm, JSON Lines format |
+| [PROTOCOL.md](./spec/PROTOCOL.md) | Nine operations, state machine, replay and reader rules, signal envelope, conformance |
+| [LEDGER.md](./spec/LEDGER.md) | EpistemicSignal schema, acceptance fields, hash algorithm, chain markers, JSON Lines format |
 | [TRUST.md](./spec/TRUST.md) | Seven-weight model, three confidences, temporal decay |
 | [EXECUTION.md](./spec/EXECUTION.md) | Ten primitives, composition algebra, embedding principle |
-| [INVARIANTS.md](./spec/INVARIANTS.md) | Five structural guarantees |
+| [INVARIANTS.md](./spec/INVARIANTS.md) | Six structural guarantees, five of them required |
 | [GENESIS.md](./spec/GENESIS.md) | Workspace constitution, permissions, trust weights |
 | [OKF.md](./spec/OKF.md) | The Open Knowledge Format and the `x-mentu` extension profile: portable knowledge bundles on the protocol's signal graph |
 

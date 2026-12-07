@@ -1,0 +1,455 @@
+"""Tests for the reference replay (spec/PROTOCOL.md, Replay and Reader rules, 2.5).
+
+Run:   python3 -m unittest discover -s tests
+The example ledger is built here, so it cannot drift from the rules:
+       python3 tests/test_replay_state.py --write-example
+"""
+import datetime
+import importlib.util
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "tools" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+verify_ledger = _load("verify_ledger")
+replay_state = _load("replay_state")
+
+GENESIS = "0" * 64
+EXAMPLE = ROOT / "examples" / "acceptance-ledger.jsonl"
+AS_OF = datetime.datetime(2026, 12, 7, 23, 0, tzinfo=datetime.timezone.utc)
+
+
+class Book:
+    """Builds a ledger row by row. Rows are hashed unless hashed=False."""
+
+    def __init__(self):
+        self.rows = []
+        self.head = GENESIS
+        self.count = 0
+
+    def add(self, op, actor, ts, payload, row_id=None, hashed=True, **extra):
+        self.count += 1
+        prefix = {"capture": "mem", "commit": "cmt", "annotate": "ann"}.get(op, "op")
+        row = {"id": row_id or f"{prefix}_{self.count:08x}", "op": op, "ts": ts, "actor": actor,
+               "workspace": "example", "payload": payload}
+        row.update(extra)
+        if hashed:
+            row["hash"], row["prevHash"] = "", self.head
+            row["hash"] = verify_ledger.content_hash(row)
+            self.head = row["hash"]
+        self.rows.append(row)
+        return row["id"]
+
+    def text(self):
+        return "".join(json.dumps(r, sort_keys=True, ensure_ascii=False) + "\n" for r in self.rows)
+
+
+def run(book, as_of=AS_OF):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "ledger.jsonl"
+        path.write_text(book.text())
+        result = replay_state.replay(str(path), as_of)
+    return result, {c["id"]: c for c in result["commitments"]}
+
+
+def opened(book, ts="2026-12-07T18:00:00Z"):
+    """A captured observation and a commitment made from it."""
+    mem = book.add("capture", "human:ana", ts, {"body": "seen", "kind": "observation"})
+    cmt = book.add("commit", "human:ana", ts, {"body": "do it", "kind": "commitment", "source": mem})
+    return mem, cmt
+
+
+def claim(book, cmt, actor, ts, **fields):
+    payload = {"body": "claim", "kind": "claim", "commitment": cmt}
+    payload.update(fields)
+    return book.add("claim", actor, ts, payload)
+
+
+class ClaimTests(unittest.TestCase):
+    def test_a_claim_gives_a_holder_and_generation_one(self):
+        book = Book()
+        _, cmt = opened(book)
+        claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z", lease_until="2026-12-07T18:46:00Z")
+        _, by = run(book, datetime.datetime(2026, 12, 7, 18, 30, tzinfo=datetime.timezone.utc))
+        self.assertEqual((by[cmt]["state"], by[cmt]["holder"], by[cmt]["generation"]), ("claimed", "agent:a", 1))
+        self.assertEqual(by[cmt]["lease"], "live")
+
+    def test_the_as_of_time_decides_whether_a_lease_is_live(self):
+        book = Book()
+        _, cmt = opened(book)
+        claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z", lease_until="2026-12-07T18:46:00Z")
+        _, late = run(book, datetime.datetime(2026, 12, 7, 19, 0, tzinfo=datetime.timezone.utc))
+        self.assertEqual(late[cmt]["lease"], "ended")
+        self.assertEqual(late[cmt]["state"], "claimed", "an ended lease changes no state")
+        self.assertEqual(late[cmt]["holder"], "agent:a")
+
+    def test_a_second_claim_on_a_live_holding_is_not_admitted(self):
+        book = Book()
+        _, cmt = opened(book)
+        first = claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z", lease_until="2026-12-07T18:46:00Z")
+        claim(book, cmt, "agent:b", "2026-12-07T18:10:00Z", takes_over=first)
+        _, by = run(book)
+        self.assertEqual(by[cmt]["holder"], "agent:a")
+        self.assertEqual(by[cmt]["inadmissible"][0]["code"], "E_ALREADY_CLAIMED")
+        self.assertIn("inadmissible_rows", by[cmt]["gaps"])
+
+    def test_a_takeover_needs_an_ended_lease_and_the_claim_it_takes_over(self):
+        book = Book()
+        _, cmt = opened(book)
+        first = claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z", lease_until="2026-12-07T18:46:00Z")
+        claim(book, cmt, "agent:b", "2026-12-07T19:00:00Z")                      # no takes_over
+        claim(book, cmt, "agent:b", "2026-12-07T19:01:00Z", takes_over="op_deadbeef")  # the wrong claim
+        claim(book, cmt, "agent:b", "2026-12-07T19:02:00Z", takes_over=first, generation=2)
+        _, by = run(book)
+        self.assertEqual((by[cmt]["holder"], by[cmt]["generation"]), ("agent:b", 2))
+        self.assertEqual([r["code"] for r in by[cmt]["inadmissible"]], ["E_ALREADY_CLAIMED", "E_STALE_GENERATION"])
+
+    def test_a_claim_without_a_lease_cannot_be_taken_over(self):
+        book = Book()
+        _, cmt = opened(book)
+        first = claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z")
+        claim(book, cmt, "agent:b", "2026-12-09T18:01:00Z", takes_over=first)
+        _, by = run(book)
+        self.assertEqual(by[cmt]["holder"], "agent:a")
+        self.assertEqual(by[cmt]["lease"], "none")
+
+    def test_a_stated_generation_that_is_not_the_computed_one_is_refused(self):
+        book = Book()
+        _, cmt = opened(book)
+        claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z", generation=3)
+        _, by = run(book)
+        self.assertEqual(by[cmt]["state"], "open")
+        self.assertEqual(by[cmt]["inadmissible"][0]["code"], "E_STALE_GENERATION")
+
+    def test_the_holder_renews_and_keeps_the_generation(self):
+        book = Book()
+        _, cmt = opened(book)
+        claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z", lease_until="2026-12-07T18:46:00Z")
+        claim(book, cmt, "agent:a", "2026-12-07T18:40:00Z", lease_until="2026-12-07T19:25:00Z", generation=1)
+        _, by = run(book)
+        self.assertEqual((by[cmt]["generation"], by[cmt]["lease_until"]), (1, "2026-12-07T19:25:00Z"))
+        self.assertEqual(by[cmt]["inadmissible"], [])
+
+    def test_progress_by_the_holder_renews_and_by_another_does_not(self):
+        book = Book()
+        _, cmt = opened(book)
+        claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z", lease_until="2026-12-07T18:46:00Z")
+        book.add("annotate", "agent:b", "2026-12-07T18:20:00Z",
+                 {"body": "note", "kind": "progress", "target": cmt, "lease_until": "2026-12-08T00:00:00Z"})
+        book.add("annotate", "agent:a", "2026-12-07T18:30:00Z",
+                 {"body": "half done", "kind": "progress", "target": cmt, "lease_until": "2026-12-07T19:15:00Z"})
+        _, by = run(book)
+        self.assertEqual(by[cmt]["lease_until"], "2026-12-07T19:15:00Z")
+
+    def test_progress_in_the_engine_spelling_is_read(self):
+        book = Book()
+        _, cmt = opened(book)
+        claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z", lease_until="2026-12-07T18:46:00Z")
+        book.add("annotate", "agent:a", "2026-12-07T18:30:00Z",
+                 {"body": "half done", "kind": "progress", "lease_until": "2026-12-07T19:15:00Z"},
+                 semantic={"entities": [cmt], "domain": []})
+        _, by = run(book)
+        self.assertEqual(by[cmt]["lease_until"], "2026-12-07T19:15:00Z")
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_the_holder_releases_with_a_disposition(self):
+        book = Book()
+        _, cmt = opened(book)
+        claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z")
+        book.add("release", "agent:a", "2026-12-07T18:05:00Z",
+                 {"body": "blocked", "kind": "release", "commitment": cmt, "disposition": "blocked", "party": "team:x"})
+        _, by = run(book)
+        self.assertEqual((by[cmt]["state"], by[cmt]["holder"], by[cmt]["generation"]), ("open", None, 1))
+
+    def test_a_refusal_on_an_open_commitment_is_a_decline(self):
+        book = Book()
+        _, cmt = opened(book)
+        book.add("release", "agent:a", "2026-12-07T18:05:00Z",
+                 {"body": "not mine", "kind": "release", "commitment": cmt, "disposition": "refused"})
+        _, by = run(book)
+        self.assertEqual(by[cmt]["state"], "open")
+        self.assertEqual(by[cmt]["declines"][0]["by"], "agent:a")
+        self.assertEqual(by[cmt]["inadmissible"], [])
+
+    def test_another_actor_releases_only_an_ended_lease(self):
+        book = Book()
+        _, cmt = opened(book)
+        claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z", lease_until="2026-12-07T18:46:00Z")
+        expired = {"body": "lapsed", "kind": "release", "commitment": cmt, "disposition": "expired"}
+        book.add("release", "system:keeper", "2026-12-07T18:30:00Z", dict(expired))
+        book.add("release", "system:keeper", "2026-12-07T18:50:00Z", dict(expired))
+        _, by = run(book)
+        self.assertEqual(by[cmt]["state"], "open")
+        self.assertEqual([r["code"] for r in by[cmt]["inadmissible"]], ["E_NOT_OWNER"])
+
+    def test_the_next_claim_after_a_release_is_a_new_generation(self):
+        book = Book()
+        _, cmt = opened(book)
+        claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z")
+        book.add("release", "agent:a", "2026-12-07T18:05:00Z", {"body": "back", "kind": "release", "commitment": cmt})
+        claim(book, cmt, "agent:a", "2026-12-07T18:06:00Z", generation=2)
+        _, by = run(book)
+        self.assertEqual(by[cmt]["generation"], 2)
+
+
+class ClosureTests(unittest.TestCase):
+    def closed(self, payload_extra, with_outcome_by=None):
+        book = Book()
+        mem, cmt = opened(book)
+        claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z")
+        proof = book.add("capture", "agent:a", "2026-12-07T18:10:00Z", {"body": "proof", "kind": "evidence"})
+        payload = {"body": "done", "kind": "verdict", "commitment": cmt}
+        payload.update({k: (proof if v == "PROOF" else v) for k, v in payload_extra.items()})
+        if "evidence_refs" in payload:
+            payload["evidence_refs"] = [dict(r, id=proof) if r.get("id") == "PROOF" else r
+                                        for r in payload["evidence_refs"]]
+        close_id = book.add("close", "agent:a", "2026-12-07T18:11:00Z", payload)
+        if with_outcome_by:
+            book.add("annotate", with_outcome_by, "2026-12-07T18:20:00Z",
+                     {"body": "checked", "kind": "outcome", "target": close_id, "value": "established",
+                      "checked": "content"})
+        _, by = run(book)
+        return by[cmt]
+
+    def test_a_close_without_evidence_is_not_admitted(self):
+        got = self.closed({})
+        self.assertEqual(got["state"], "claimed")
+        self.assertEqual(got["inadmissible"][0]["code"], "E_MISSING_FIELD")
+
+    def test_a_legacy_ledger_string_reads_as_a_ledger_reference(self):
+        got = self.closed({"evidence": "PROOF"})
+        self.assertEqual((got["state"], got["outcome"], got["attainment"]), ("closed", None, "cited"))
+        self.assertEqual(got["evidence_refs"][0]["ns"], "ledger")
+
+    def test_the_engine_spelling_of_evidence_is_read(self):
+        got = self.closed({"evidence": ["PROOF"]})
+        self.assertEqual(got["state"], "closed")
+
+    def test_an_untyped_string_establishes_nothing(self):
+        got = self.closed({"evidence": "PR 8027 merged"})
+        self.assertEqual((got["state"], got["attainment"]), ("closed", "unknown"))
+        self.assertIn("untyped_refs", got["gaps"])
+
+    def test_a_reference_the_ledger_cannot_resolve_is_said(self):
+        got = self.closed({"outcome": "fulfilled", "evidence_refs": [
+            {"ns": "ledger", "id": "PROOF"}, {"ns": "git", "source": "example.com/r", "id": "a.py", "rev": "4fcde24"}]})
+        self.assertEqual((got["outcome"], got["attainment"]), ("fulfilled", "cited"))
+        self.assertIn("unresolved_refs", got["gaps"])
+
+    def test_a_ledger_reference_to_no_earlier_row_leaves_attainment_unknown(self):
+        got = self.closed({"evidence_refs": [{"ns": "ledger", "id": "mem_ffffffff"}]})
+        self.assertEqual(got["attainment"], "unknown")
+        self.assertIn("unresolved_refs", got["gaps"])
+
+    def test_an_outcome_record_by_another_actor_verifies(self):
+        self.assertEqual(self.closed({"evidence": "PROOF"}, with_outcome_by="human:rev")["attainment"], "verified")
+
+    def test_an_outcome_record_by_the_closer_does_not(self):
+        self.assertEqual(self.closed({"evidence": "PROOF"}, with_outcome_by="agent:a")["attainment"], "cited")
+
+    def test_duplicate_of_reads_as_a_duplicate(self):
+        got = self.closed({"duplicate_of": "cmt_00000002"})
+        self.assertEqual((got["state"], got["outcome"]), ("closed", "duplicate"))
+
+    def test_a_row_after_the_close_is_not_admitted(self):
+        book = Book()
+        mem, cmt = opened(book)
+        book.add("close", "agent:a", "2026-12-07T18:11:00Z", {"body": "done", "kind": "verdict", "commitment": cmt, "evidence": mem})
+        claim(book, cmt, "agent:b", "2026-12-07T18:12:00Z")
+        _, by = run(book)
+        self.assertEqual(by[cmt]["state"], "closed")
+        self.assertEqual(by[cmt]["inadmissible"][0]["code"], "E_ALREADY_CLOSED")
+
+    def test_review_path_and_reopen(self):
+        book = Book()
+        mem, cmt = opened(book)
+        claim(book, cmt, "agent:a", "2026-12-07T18:01:00Z")
+        book.add("submit", "agent:b", "2026-12-07T18:05:00Z", {"body": "s", "kind": "submission", "commitment": cmt, "evidence": mem})
+        book.add("submit", "agent:a", "2026-12-07T18:06:00Z", {"body": "s", "kind": "submission", "commitment": cmt, "evidence": mem})
+        book.add("approve", "human:ana", "2026-12-07T18:07:00Z", {"body": "ok", "kind": "approval", "commitment": cmt})
+        _, by = run(book)
+        self.assertEqual((by[cmt]["state"], by[cmt]["attainment"]), ("closed", "cited"))
+        self.assertEqual(by[cmt]["inadmissible"][0]["code"], "E_NOT_OWNER")
+        book.add("reopen", "human:ana", "2026-12-07T18:08:00Z", {"body": "no", "kind": "reopen", "commitment": cmt})
+        _, by = run(book)
+        self.assertEqual((by[cmt]["state"], by[cmt]["holder"]), ("claimed", "agent:a"))
+
+
+class LedgerLevelTests(unittest.TestCase):
+    def test_rows_without_a_hash_are_read_and_the_gap_is_said(self):
+        book = Book()
+        mem = book.add("capture", "agent:a", "2026-12-01T10:00:00.123Z", {"body": "seen", "kind": "note"}, hashed=False)
+        cmt = book.add("commit", "agent:a", "2026-12-01T10:00:01.123Z", {"body": "do", "source": mem, "tags": ["x"]}, hashed=False)
+        book.add("claim", "agent:a", "2026-12-01T10:00:02.123Z", {"commitment": cmt}, hashed=False)
+        result, by = run(book)
+        self.assertEqual((by[cmt]["state"], by[cmt]["holder"], by[cmt]["lease"]), ("claimed", "agent:a", "none"))
+        self.assertIn("unhashed_rows", by[cmt]["gaps"])
+        self.assertIn("no_regime_marker", by[cmt]["gaps"])
+        self.assertIsNone(result["summary"]["as_of_head"])
+
+    def regime(self, book, ts, **body):
+        base = {"spec_version": "2.5", "reader_rules_version": "2.5", "implementation": "test",
+                "commit": "0000000", "effective_from": ts, "affects": ["claims"]}
+        base.update(body)
+        return book.add("annotate", "system:migration", ts, {"body": "regime", "kind": "regime", "regime": base})
+
+    def test_a_regime_gives_older_claims_a_lease_and_they_can_be_taken_over(self):
+        book = Book()
+        mem = book.add("capture", "agent:a", "2026-12-01T10:00:00Z", {"body": "seen", "kind": "note"}, hashed=False)
+        cmt = book.add("commit", "agent:a", "2026-12-01T10:00:01Z", {"body": "do", "source": mem}, hashed=False)
+        old = book.add("claim", "agent:gone", "2026-12-01T10:00:02Z", {"commitment": cmt}, hashed=False)
+        self.regime(book, "2026-12-07T21:00:00Z", closes_unhashed_lane=True,
+                    legacy_lease_until="2026-12-07T21:00:00Z")
+        _, by = run(book)
+        self.assertEqual((by[cmt]["holder"], by[cmt]["lease"], by[cmt]["lease_from_regime"]),
+                         ("agent:gone", "ended", True))
+        self.assertNotIn("no_regime_marker", by[cmt]["gaps"])
+        claim(book, cmt, "agent:new", "2026-12-07T21:30:00Z", takes_over=old, generation=2,
+              lease_until="2026-12-07T22:15:00Z")
+        _, by = run(book)
+        self.assertEqual((by[cmt]["holder"], by[cmt]["generation"], by[cmt]["lease"]), ("agent:new", 2, "ended"))
+        self.assertEqual(by[cmt]["inadmissible"], [])
+
+    def test_a_claim_after_the_regime_without_a_lease_has_none(self):
+        book = Book()
+        self.regime(book, "2026-12-07T21:00:00Z", legacy_lease_until="2026-12-07T21:00:00Z")
+        _, cmt = opened(book, "2026-12-07T21:10:00Z")
+        claim(book, cmt, "agent:a", "2026-12-07T21:11:00Z")
+        _, by = run(book)
+        self.assertEqual(by[cmt]["lease"], "none")
+
+    def test_after_the_lane_is_closed_a_row_without_a_hash_is_not_read(self):
+        book = Book()
+        _, cmt = opened(book)
+        self.regime(book, "2026-12-07T21:00:00Z", closes_unhashed_lane=True)
+        book.add("claim", "agent:a", "2026-12-07T21:05:00.000Z", {"commitment": cmt}, hashed=False)
+        result, by = run(book)
+        self.assertEqual(by[cmt]["state"], "open")
+        self.assertEqual(by[cmt]["inadmissible"][0]["code"], "E_CHAIN_BROKEN")
+        self.assertEqual(len(result["summary"]["violations"]), 1)
+
+    def test_the_verifier_reads_a_regime_that_closes_the_lane_as_a_cutover(self):
+        book = Book()
+        _, cmt = opened(book)
+        self.regime(book, "2026-12-07T21:00:00Z", closes_unhashed_lane=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "ledger.jsonl"
+            path.write_text(book.text())
+            before = verify_ledger.verify(str(path))
+            book.add("claim", "agent:a", "2026-12-07T21:05:00Z", {"commitment": cmt}, hashed=False)
+            path.write_text(book.text())
+            after = verify_ledger.verify(str(path))
+        self.assertEqual((before["verdict"], before["regimes"][0]["closes_unhashed_lane"]), ("verified", True))
+        self.assertEqual((after["verdict"], after["unhashed_post_cutover"]), ("failed", 1))
+
+    def test_a_row_naming_no_commitment_is_reported_apart(self):
+        book = Book()
+        claim(book, "cmt_0badc0de", "agent:a", "2026-12-07T18:01:00Z")
+        result, _ = run(book)
+        self.assertEqual(result["summary"]["orphans"][0]["code"], "E_REF_NOT_FOUND")
+
+    def test_the_v23_function_agrees_where_no_row_is_refused(self):
+        result = replay_state.replay(str(ROOT / "examples" / "sample-ledger.jsonl"), AS_OF)
+        only = result["commitments"][0]
+        self.assertEqual((only["state"], only["holder"], only["inadmissible"]), ("closed", "agent:claude", []))
+
+
+def acceptance_example():
+    """The example ledger: one commitment taken over and verified, one declined and blocked."""
+    b = Book()
+    b.add("annotate", "system:setup", "2026-12-07T18:00:00Z", {
+        "body": "This ledger is written under the 2.5 reader rules from its first row", "kind": "regime",
+        "regime": {"spec_version": "2.5", "reader_rules_version": "2.5", "implementation": "example",
+                   "commit": "0000000", "effective_from": "2026-12-07T18:00:00Z",
+                   "affects": ["claims", "closures", "evidence"], "closes_unhashed_lane": True}},
+        row_id="ann_0000aa01")
+    mem = b.add("capture", "human:ana", "2026-12-07T18:01:00Z",
+                {"body": "Checkout fails on an empty cart", "kind": "observation"}, row_id="mem_0000aa02")
+    cmt = b.add("commit", "human:ana", "2026-12-07T18:02:00Z", {
+        "body": "Fix checkout on an empty cart", "kind": "commitment", "source": mem,
+        "work_ref": {"authority": "tracker.example.com", "kind": "issue", "id": "SHOP-123"},
+        "acceptor": "human:ana",
+        "criteria": {"version": "1", "ref": "docs/checkout-acceptance.md"},
+        "plan": {"property": "checkout succeeds on an empty cart",
+                 "observation": {"ns": "monitor", "source": "monitor:checkout-probe", "id": "empty-cart"},
+                 "window": "P7D", "verifier": "human:ana"}}, row_id="cmt_0000aa03")
+    first = b.add("claim", "agent:alpha", "2026-12-07T18:05:00Z", {
+        "body": "Taking the checkout fix", "kind": "claim", "commitment": cmt, "generation": 1,
+        "lease_until": "2026-12-07T18:50:00Z"}, row_id="op_0000aa04")
+    b.add("annotate", "agent:alpha", "2026-12-07T18:40:00Z", {
+        "body": "Reproduced; the null check is next", "kind": "progress", "target": cmt, "commitment": cmt,
+        "lease_until": "2026-12-07T19:25:00Z"}, row_id="ann_0000aa05")
+    b.add("claim", "agent:beta", "2026-12-07T19:00:00Z", {
+        "body": "Trying to take it while the lease is live", "kind": "claim", "commitment": cmt,
+        "takes_over": first}, row_id="op_0000aa06")
+    b.add("claim", "agent:beta", "2026-12-07T19:30:00Z", {
+        "body": "Taking over: the lease ended at 19:25", "kind": "claim", "commitment": cmt, "generation": 2,
+        "lease_until": "2026-12-07T20:15:00Z", "takes_over": first}, row_id="op_0000aa07")
+    proof = b.add("capture", "agent:beta", "2026-12-07T19:50:00Z",
+                  {"body": "Null check added in src/payment.ts; 42 of 42 tests pass", "kind": "evidence"},
+                  row_id="mem_0000aa08")
+    close = b.add("close", "agent:beta", "2026-12-07T19:55:00Z", {
+        "body": "Merged and verified in staging", "kind": "verdict", "commitment": cmt, "evidence": proof,
+        "outcome": "fulfilled", "evidence_refs": [
+            {"ns": "ledger", "id": proof},
+            {"ns": "git", "source": "example.com/acme/shop", "id": "src/payment.ts", "rev": "4fcde24"}]},
+        row_id="op_0000aa09")
+    b.add("annotate", "human:ana", "2026-12-07T20:30:00Z", {
+        "body": "Reran the empty-cart probe against staging", "kind": "outcome", "target": close,
+        "commitment": cmt, "value": "established", "checked": "content",
+        "evidence_refs": [{"ns": "monitor", "source": "monitor:checkout-probe", "id": "empty-cart-871"}]},
+        row_id="ann_0000aa0a")
+    second = b.add("commit", "human:ana", "2026-12-07T20:35:00Z",
+                   {"body": "Add a regression test for the empty cart", "kind": "commitment", "source": mem},
+                   row_id="cmt_0000aa0b")
+    b.add("release", "agent:alpha", "2026-12-07T20:40:00Z", {
+        "body": "Not taking this one", "kind": "release", "commitment": second, "disposition": "refused"},
+        row_id="op_0000aa0c")
+    b.add("claim", "agent:gamma", "2026-12-07T20:45:00Z", {
+        "body": "Taking the regression test", "kind": "claim", "commitment": second, "generation": 1,
+        "lease_until": "2026-12-07T21:30:00Z"}, row_id="op_0000aa0d")
+    b.add("release", "agent:gamma", "2026-12-07T21:00:00Z", {
+        "body": "Waiting on the payments team's fixture", "kind": "release", "commitment": second,
+        "disposition": "blocked", "party": "team:payments"}, row_id="op_0000aa0e")
+    return b
+
+
+class ExampleTests(unittest.TestCase):
+    def test_the_stored_example_is_the_one_built_here(self):
+        self.assertEqual(EXAMPLE.read_text(), acceptance_example().text())
+
+    def test_the_example_verifies_and_replays_as_the_text_says(self):
+        self.assertEqual(verify_ledger.verify(str(EXAMPLE), "strict")["verdict"], "verified")
+        result = replay_state.replay(str(EXAMPLE), AS_OF)
+        first, second = result["commitments"]
+        self.assertEqual((first["state"], first["holder"], first["generation"], first["outcome"],
+                          first["attainment"]), ("closed", "agent:beta", 2, "fulfilled", "verified"))
+        self.assertEqual([r["code"] for r in first["inadmissible"]], ["E_ALREADY_CLAIMED"])
+        self.assertEqual((second["state"], second["holder"], second["generation"]), ("open", None, 1))
+        self.assertEqual(second["declines"][0]["by"], "agent:alpha")
+        self.assertNotIn("no_regime_marker", first["gaps"])
+
+    def test_the_sample_ledger_of_earlier_versions_is_untouched(self):
+        rows = [json.loads(line) for line in (ROOT / "examples" / "sample-ledger.jsonl").read_text().splitlines()]
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(verify_ledger.verify(str(ROOT / "examples" / "sample-ledger.jsonl"))["verdict"], "verified")
+
+
+if __name__ == "__main__":
+    if "--write-example" in sys.argv:
+        EXAMPLE.write_text(acceptance_example().text())
+        print(f"wrote {EXAMPLE}")
+    else:
+        unittest.main()

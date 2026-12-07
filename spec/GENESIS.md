@@ -1,6 +1,6 @@
 # Genesis Key
 
-**Version**: 1.1 (draft)
+**Version**: 1.1
 **Status**: 1.0 is stable; 1.1 adds the optional `principles` section
 
 ---
@@ -283,10 +283,12 @@ the bundle, sorted by bundle-relative path, in the form `shasum -a 256` prints:
   A principle whose holder it cannot resolve is shown as declared.
 - **Amended like the rest of the key.** Changing a principle changes the digest, and so the key.
   An implementation that pins the key's hash needs a new pin before it accepts operations again.
-  Mentu pins it in an `annotate` signal of kind `governance`. That signal's body SHOULD also carry:
-  - the previous hash;
-  - the revision verb: `promote`, `demote`, `narrow`, `coarsen`, `suspend`, `retract` or `restate`;
-  - the reason.
+  The pin is an `annotate` signal of kind `governance`
+  ([LEDGER.md](./LEDGER.md) §Regime, profile and governance markers). When it replaces an earlier pin
+  it SHOULD also carry:
+  - `previous`, the digest it replaces;
+  - `revision`, the verb: `promote`, `demote`, `narrow`, `coarsen`, `suspend`, `retract` or `restate`;
+  - `reason`.
 
 ---
 

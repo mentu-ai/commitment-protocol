@@ -1,6 +1,6 @@
 # Ledger Format
 
-**Version**: 2.3
+**Version**: 2.5
 
 ---
 
@@ -53,7 +53,7 @@ Each line is a complete JSON object representing one EpistemicSignal.
 | Field | Required | Type | Description |
 |-------|----------|------|-------------|
 | `payload.body` | Yes | string | Content: observation, obligation, evidence, annotation |
-| `payload.kind` | No | string | Signal kind: `observation`, `commitment`, `evidence`, `step_result`, `finding`, `learning`, `event`, `claim`, `submission`, `approval`, `verdict`, `reopen`, `session_anchor`, `lane_cutover` (v2.2 chain markers), `steer_message` (v2.2 Invariant 6), `model_call`, `tool_call`, `call_lane` (v2.2 execution lane), `fork` (v2.2 fork lineage) |
+| `payload.kind` | No | string | Signal kind: `observation`, `commitment`, `evidence`, `step_result`, `finding`, `learning`, `event`, `claim`, `submission`, `approval`, `verdict`, `reopen`, `session_anchor`, `lane_cutover` (v2.2 chain markers), `steer_message` (v2.2 Invariant 6), `model_call`, `tool_call`, `call_lane` (v2.2 execution lane), `fork` (v2.2 fork lineage), `progress`, `outcome`, `regime`, `profile`, `governance`, `op_refused` (2.5, §Acceptance fields and §Regime, profile and governance markers) |
 | `payload.source` | Conditional | string | Source signal ID. Required for `commit`. |
 | `payload.commitment` | Conditional | string | Commitment ID. Required for `claim`, `release`, `submit`, `approve`, `close`, `reopen`. |
 | `payload.evidence` | Conditional | string | Evidence signal ID. Required for `close`, `submit`. |
@@ -65,6 +65,29 @@ Each line is a complete JSON object representing one EpistemicSignal.
 | `payload.refs` | No | string[] | Related signal IDs. |
 | `payload.meta` | No | object | Arbitrary metadata. |
 | `payload.duplicate_of` | No | string | Commitment ID for duplicate closure. |
+| `payload.evidence_refs` | No | object[] | Typed evidence references (2.5). On `close`, `submit`, `approve` and on `annotate` of kind `progress` or `outcome`. |
+| `payload.outcome` | No | string | On `close` (2.5): `fulfilled`, `not_fulfilled`, `withdrawn`, `superseded`, `duplicate`. |
+| `payload.disposition` | No | string | On `release` (2.5): `relinquished`, `blocked`, `refused`, `expired`, `interrupted`. |
+| `payload.party` | No | string | On `release` with `disposition: blocked` (2.5): who or what blocks. |
+| `payload.generation` | No | integer | On `claim` (2.5): which holding of the commitment this is. |
+| `payload.lease_until` | No | string | On `claim` and on `annotate` of kind `progress` (2.5): when the holder's lease ends. |
+| `payload.takes_over` | No | string | On `claim` (2.5): the ID of the claim whose ended lease this claim takes over. |
+| `payload.work_ref` | No | object | On `commit` (2.5): `{authority, kind, id}`, the piece of work in the system that owns it. |
+| `payload.acceptor` | No | string | On `commit` (2.5): who is expected to accept the result. |
+| `payload.criteria` | No | object | On `commit` (2.5): `{version, digest, ref}`, the acceptance criteria as pinned at commit. |
+| `payload.plan` | No | object | On `commit` (2.5): how fulfilment would be observed. |
+| `payload.value` | No | string | On `annotate` of kind `outcome` (2.5): `established`, `refuted`, `unknown`. |
+| `payload.checked` | No | string | On `annotate` of kind `outcome` (2.5): `form` or `content`. |
+| `payload.regime`, `payload.profile`, `payload.governance`, `payload.refused` | No | object | The body of the marker of the same kind (2.5). |
+
+Every field marked 2.5 is optional. **An absent field means "not stated".** A
+reader treats it as unknown and never fills in a default.
+
+No key inside a signal, at any depth, may be named `hash` or `prevHash` other
+than the two envelope fields. Implementations that verify a row from its raw
+bytes blank every string value under those two names, so a nested key with
+either name would make them reject a sound ledger. A content digest inside a
+payload is written under `digest`.
 
 ### Semantic Context
 
@@ -383,6 +406,219 @@ Attaches note to any signal. Subsumes v1.0 `link`, `dismiss`, `triage`.
 
 ---
 
+## Acceptance fields (2.5)
+
+These fields let a ledger say what a commitment's closure rests on, who holds it
+and until when, and how a holding or a commitment ended. They are optional on
+every ledger. A ledger that declares a profile (§Regime, profile and governance
+markers) may require them.
+
+The words are shared with the layers that already use them: the lease and
+generation follow the Monitor Protocol's lease, and the outcome and disposition
+values are the ones desk tools write.
+
+### Evidence references
+
+`payload.evidence_refs` is a list of typed references. It may appear beside the
+older `payload.evidence` string, which is kept for readers that know only it.
+
+```json
+"evidence_refs": [
+  {"ns": "ledger",  "id": "mem_xyz789"},
+  {"ns": "git",     "source": "example.com/acme/shop", "id": "src/payment.ts", "rev": "4fcde24"},
+  {"ns": "url",     "id": "https://ci.example.com/builds/412", "digest": "sha256:9f2c…"},
+  {"ns": "monitor", "source": "monitor:ci", "id": "412"}
+]
+```
+
+| Key | Required | Meaning |
+|-----|----------|---------|
+| `ns` | Yes | The namespace the `id` belongs to. |
+| `id` | Yes | The thing referred to, as its namespace names it. |
+| `source` | No | The place the `id` lives in, where the namespace needs one: a repository, a monitor. |
+| `rev` | No | The revision of the thing: a commit, a version, an `updated` stamp. |
+| `digest` | No | `<algorithm>:<hex>` of the content referred to. SHOULD be present when the content can be addressed by its bytes. |
+
+The registry of namespaces is open. These are defined:
+
+| `ns` | `id` names | Who can resolve it |
+|------|-----------|--------------------|
+| `ledger` | a row of this ledger | the ledger itself. It MUST name an **earlier** row. A reference to a later row, or to the row that carries it, is `E_REF_FORWARD`; one that names no row is `E_REF_NOT_FOUND` |
+| `cir` | a signal in the implementation's context store | that store |
+| `git` | a path or object; `source` is the repository and `rev` the commit | a verifier with the repository |
+| `url` | a URL | a verifier that can fetch it |
+| `file` | a path | a verifier with the file |
+| `monitor` | an observation; `source` is the monitor that emitted it | a Monitor Protocol server |
+
+A reader preserves a reference whose namespace it does not know and reads it as
+unresolved. The ledger resolves only `ledger` references. For the others it
+records the reference and says that it did not resolve it.
+
+**Reader rule.** A legacy `payload.evidence` string with a ledger prefix (`mem_`,
+`cmt_`, `op_`, `ann_`) reads as `{"ns": "ledger", "id": <string>}`. Any other
+legacy string reads as `{"ns": "untyped", "id": <string>}`. An untyped reference
+establishes nothing: it does not count as evidence that resolves.
+
+### Claims with a generation and a lease
+
+```json
+"payload": {
+  "body": "Taking over the checkout fix",
+  "kind": "claim",
+  "commitment": "cmt_e5f6g7h8",
+  "generation": 2,
+  "lease_until": "2026-12-07T19:45:00Z",
+  "takes_over": "op_i9j0k1l2"
+}
+```
+
+- **`generation`** counts the holdings of a commitment. The first claim that
+  gives it a holder is generation 1. Each later claim that gives it a different
+  holder, or a holder after it had none, adds one. A claim by the current holder
+  renews the holding and keeps its generation. The value is computable by replay.
+  A claim that states a generation other than the computed one is not admitted
+  (`E_STALE_GENERATION`): its writer read a ledger that has since moved.
+- **`lease_until`** is when the holding ends unless it is renewed. A lease has
+  ended at a time `T` when `T` is at or after `lease_until`. A claim with no
+  `lease_until` has no lease: it does not end by time.
+- **`takes_over`** names the claim row whose lease ended. A claim on a commitment
+  that another actor holds is admitted only if that holder's lease had ended at
+  the claiming row's own `ts` and the row names the holder's latest claim in
+  `takes_over`. Otherwise it is `E_ALREADY_CLAIMED`.
+
+The end of a lease does not change the commitment's state. The commitment stays
+`claimed`, with a holder whose lease has ended, until a row changes it. A reader
+reports the lease; it does not write on the holder's behalf.
+
+The holder renews a lease with another `claim`, or with a `progress` annotation.
+
+### Progress
+
+An `annotate` of kind `progress` says what changed and what comes next, without
+closing anything.
+
+```json
+"payload": {
+  "body": "Null check fixed in payment.ts; the regression test is next",
+  "kind": "progress",
+  "target": "cmt_e5f6g7h8",
+  "commitment": "cmt_e5f6g7h8",
+  "lease_until": "2026-12-07T20:30:00Z",
+  "evidence_refs": [{"ns": "git", "source": "example.com/acme/shop", "id": "src/payment.ts", "rev": "4fcde24"}]
+}
+```
+
+Written by the holder with a `lease_until`, it renews the lease. Written by
+anyone else, it is a note and renews nothing.
+
+### Releases with a disposition
+
+```json
+"payload": {
+  "body": "Waiting on the payments team's schema",
+  "kind": "release",
+  "commitment": "cmt_e5f6g7h8",
+  "disposition": "blocked",
+  "party": "team:payments"
+}
+```
+
+| `disposition` | Meaning | Who may write it |
+|---------------|---------|------------------|
+| `relinquished` | The holder gives the work back | the holder |
+| `blocked` | The holder cannot go on; `party` says who or what blocks | the holder |
+| `interrupted` | The holder was stopped before finishing | the holder |
+| `refused` | The actor will not do this work | the holder; or any actor on an `open` commitment, which is a **decline**: it is recorded and changes no state |
+| `expired` | The holder's lease ended and nobody took the work over | any actor, once the holder's lease had ended at the row's `ts` |
+
+A release without a disposition reads as disposition unknown.
+
+### Closures with an outcome
+
+```json
+"payload": {
+  "body": "Merged and verified in staging",
+  "kind": "verdict",
+  "commitment": "cmt_e5f6g7h8",
+  "evidence": "mem_xyz789",
+  "outcome": "fulfilled",
+  "evidence_refs": [
+    {"ns": "ledger", "id": "mem_xyz789"},
+    {"ns": "git", "source": "example.com/acme/shop", "id": "src/payment.ts", "rev": "4fcde24"}
+  ]
+}
+```
+
+| `outcome` | Meaning |
+|-----------|---------|
+| `fulfilled` | What was committed to was done |
+| `not_fulfilled` | The commitment ends without it being done |
+| `withdrawn` | Whoever asked no longer wants it |
+| `superseded` | Another commitment replaces it |
+| `duplicate` | It repeats another commitment, named in `duplicate_of` |
+
+A close without an `outcome` reads as outcome unknown. A legacy close that
+carries `duplicate_of` and no `outcome` reads as `duplicate`.
+
+What a closure attained is **computed by readers and never written**
+([PROTOCOL.md](./PROTOCOL.md) §Replay): `unknown`, `cited` or `verified`.
+
+### What a commitment is about, and how it would be accepted
+
+```json
+"payload": {
+  "body": "Fix checkout on an empty cart",
+  "kind": "commitment",
+  "source": "mem_a1b2c3d4",
+  "work_ref": {"authority": "tracker.example.com", "kind": "issue", "id": "SHOP-123"},
+  "acceptor": "human:rashid",
+  "criteria": {"version": "1", "ref": "docs/checkout-acceptance.md", "digest": "sha256:1c7e…"},
+  "plan": {
+    "property": "checkout succeeds on an empty cart",
+    "observation": {"ns": "monitor", "source": "monitor:checkout-probe", "id": "empty-cart"},
+    "window": "P7D",
+    "verifier": "agent:reviewer"
+  }
+}
+```
+
+- **`work_ref`** names the piece of work in the system that owns it, so that two
+  paths to the same work can be seen as one. A ledger does not copy the other
+  system's record; it refers to it.
+- **`acceptor`** is who is expected to accept the result.
+- **`criteria`** pins what "done" meant when the commitment was made.
+- **`plan`** says how fulfilment would be observed. Its keys are `property`,
+  `observation`, `window`, `bound`, `unresolved_when` and `verifier`; all are
+  optional. `observation` may be an evidence reference. With `ns: monitor` it
+  names the observation that would settle the commitment: this is how a
+  commitment is tied to a probe. The ledger keeps the reference only. Schedules,
+  delivery, cursors and leases on a feed belong to the Monitor Protocol.
+
+The ledger records the criteria and the plan. It does not evaluate them.
+
+### Outcome records
+
+An `annotate` of kind `outcome` records what a check found about a closure, a
+submission or a commitment.
+
+```json
+"payload": {
+  "body": "Reran the empty-cart probe against staging",
+  "kind": "outcome",
+  "target": "op_q7r8s9t0",
+  "commitment": "cmt_e5f6g7h8",
+  "value": "established",
+  "checked": "content",
+  "evidence_refs": [{"ns": "monitor", "source": "monitor:checkout-probe", "id": "empty-cart-871"}]
+}
+```
+
+`value` is `established`, `refuted` or `unknown`; `unknown` SHOULD say in `body`
+what is missing. `checked` says whether the check read the form of the evidence
+or its content. The verifier is the row's `actor`.
+
+---
+
 ## Hash Computation
 
 The `hash` field is computed as follows:
@@ -521,6 +757,75 @@ No profile detects a rewrite that keeps every row placed: that needs a
 construction binding each row to its ancestry, which this version does not
 define. A `verified` verdict states coverage; it does not attest to order
 beyond it.
+
+#### Regime, profile and governance markers (2.5)
+
+A change in how rows are read is a change in what the ledger says. It is
+recorded in the ledger, at the point from which it applies. These markers are
+`op: annotate` rows written through the hashed path. Their fields sit in an
+object named after the kind.
+
+- **`regime`** (`payload.kind: "regime"`) declares the specification and the
+  reader rules that the ledger's writers rely on from this row on.
+
+  ```json
+  "payload": {
+    "body": "This ledger's writer is the hashed writer from here on",
+    "kind": "regime",
+    "regime": {
+      "spec_version": "2.5",
+      "reader_rules_version": "2.5",
+      "implementation": "mentu-engine",
+      "commit": "0123abc",
+      "effective_from": "2026-12-07T21:00:00Z",
+      "affects": ["claims", "closures", "evidence", "unhashed_lane"],
+      "closes_unhashed_lane": true,
+      "legacy_lease_until": "2026-12-07T21:00:00Z"
+    }
+  }
+  ```
+
+  | Key | Meaning |
+  |-----|---------|
+  | `spec_version` | The version of this specification the writers follow. |
+  | `reader_rules_version` | The reader rules ([PROTOCOL.md](./PROTOCOL.md) §Reader rules) that apply from this row. |
+  | `implementation`, `commit` | The writer that made the change, and its build. |
+  | `effective_from` | The time of the change, for readers that index by time. Append order decides: the regime applies to the rows after this one. |
+  | `affects` | What the rules read differently. An open list. |
+  | `closes_unhashed_lane` | If `true`, a row without a `hash` after this row is a chain violation, as after a `lane_cutover`. |
+  | `legacy_lease_until` | Optional. Claims written before this row that carry no lease are read as leased until this time. It lets holdings that predate leases be taken over, by a declared rule. |
+
+  `regime` generalises `lane_cutover`. A writer that closes the unhashed lane
+  with a regime marker SHOULD also write a `lane_cutover` row directly after it,
+  so that verifiers of earlier versions apply the same boundary.
+
+- **`profile`** (`payload.kind: "profile"`, `payload.profile: {name, version}`)
+  declares that the ledger follows a named profile from this row on. A profile
+  may turn a SHOULD of this specification into a MUST, for example by refusing a
+  direct close. The specification defines no profile.
+
+- **`governance`** (`payload.kind: "governance"`) pins the key that governs the
+  ledger ([GENESIS.md](./GENESIS.md)).
+
+  | Key | Meaning |
+  |-----|---------|
+  | `digest` | `<algorithm>:<hex>` of the key that governs from this row. It is domain-separated: computed over the key as the implementation documents, never the bare hash of a file. |
+  | `mode` | `enforce` or `record`: whether the writer refuses a row the key forbids, or admits it and records the finding. |
+  | `previous` | The digest it replaces, when it replaces one. |
+  | `revision` | The kind of change: `promote`, `demote`, `narrow`, `coarsen`, `suspend`, `retract` or `restate`. |
+  | `reason` | Why. |
+
+  A ledger that declared governance and cannot read the key fails closed. A
+  ledger that never declared it is ungoverned, and a reader says so.
+
+- **`op_refused`** (`payload.kind: "op_refused"`, `payload.refused: {code,
+  payload_digest}`) records that a writer refused an operation, with the error
+  code and a digest of the refused payload. A governed writer SHOULD record its
+  refusals. The refused operation itself is not in the ledger.
+
+A verifier reports the regime markers it finds, with their line and versions. A
+ledger with no regime marker is read by the rules its reader chooses, and the
+reader names them.
 
 ---
 

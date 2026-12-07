@@ -1,24 +1,61 @@
 # Changelog
 
-## Unreleased — v2.4 (draft)
+## Unreleased — 2.5 (acceptance, independent support, principles)
 
-Closes a gap in trust computation. A citation raised the cited signal's
-effective confidence by itself, and reinforcement compounded as "independent"
-signals cited it, without saying what made them independent: ten copies of one
-source, each citing A, raised A ten times. Duplication read as corroboration.
-A status must be derived from the check it names, and a citation names use,
-not support. The ledger format and the hash algorithm are unchanged; every
-v2.3 ledger remains readable. What changes is how effective confidence is
-computed from it.
+One release that reconciles three drafts, each of which had called itself v2.4,
+and the corrections proposed for v2.3.1. There is no v2.4.
 
-### Changed
+The ledger format and the hash algorithm are unchanged. Every new field is
+optional, and an absent field means "not stated". Every v2.3 ledger is a valid
+2.5 ledger, and `examples/sample-ledger.jsonl` is byte-identical.
+
+Two things change what is computed from an unchanged ledger, and both are
+declared rather than applied in silence: replay no longer applies a row the
+rules do not admit, and effective confidence counts independent support in
+place of citations. A ledger records the first with a `regime` marker.
+
+### Added: acceptance
+- **Typed evidence references** ([spec/LEDGER.md](spec/LEDGER.md) §Evidence references): `evidence_refs: [{ns, id, source?, rev?, digest?}]`, with the namespaces `ledger`, `cir`, `git`, `url`, `file` and `monitor`. A `ledger` reference names an earlier row (`E_REF_FORWARD`). A legacy evidence string outside the ledger's prefixes is untyped and establishes nothing.
+- **Claims with a generation and a lease** (§Claims with a generation and a lease): `generation`, `lease_until`, `takes_over`. A commitment another actor holds can be claimed only when that holder's lease has ended and the claim names it (`E_ALREADY_CLAIMED`, `E_STALE_GENERATION`). The end of a lease changes no state.
+- **Progress** (§Progress): an `annotate` of kind `progress`. Written by the holder with a `lease_until`, it renews the lease.
+- **Releases with a disposition** (§Releases with a disposition): `relinquished`, `blocked` (with `party`), `refused`, `expired`, `interrupted`. A refusal on an open commitment is a decline and changes no state.
+- **Closures with an outcome** (§Closures with an outcome): `fulfilled`, `not_fulfilled`, `withdrawn`, `superseded`, `duplicate`. What a closure attained (`unknown`, `cited`, `verified`) is computed by readers and never written.
+- **What a commitment is about** (§What a commitment is about, and how it would be accepted): `work_ref`, `acceptor`, `criteria`, `plan`. `plan.observation` may name a Monitor Protocol observation, which ties a commitment to a probe without moving schedules, delivery or cursors into the ledger.
+- **Outcome records** (§Outcome records): an `annotate` of kind `outcome`, with `value` and `checked`.
+- **Replay that says what it does not know** ([spec/PROTOCOL.md](spec/PROTOCOL.md) §Replay): a row is admitted or it changes nothing and is reported. State is returned with `as_of_head`, `as_of_time`, `reader_rules` and a closed list of gaps. The as-of time is an input, because a lease is live or ended only against a time.
+- **Reader rules** (§Reader rules), version 2.5, and **regime, profile and governance markers** ([spec/LEDGER.md](spec/LEDGER.md) §Regime, profile and governance markers). `regime` generalises `lane_cutover`; `op_refused` records an operation a writer refused.
+- **Conformance items 14 to 19** ([spec/PROTOCOL.md](spec/PROTOCOL.md) §Conformance).
+- **Reference replay** (`tools/replay_state.py`) and an example ledger (`examples/acceptance-ledger.jsonl`). The reference verifier reports regime markers and reads one that closes the unhashed lane as a cutover.
+
+### Changed: independent support
 - **Independent support** ([spec/TRUST.md](spec/TRUST.md) §Effective Confidence): a signal's lineage edges are its `trace.parent` entries and its `cites`, `extends` and `refines` relations, and its lineage roots are the signals without lineage edges that those edges lead back to; an ID that does not resolve is its own root. A citer brings to A only the roots A does not already have, and A's support is the union of what its citers bring. What citations contribute to effective confidence depends only on the number of distinct roots in that support: a citation alone changes nothing, and any number of signals derived from one root count once. This replaces reinforcement. A citation count (`cited_by`) MAY be reported as a measure of use and MUST NOT be folded into confidence. The reference computation (`tools/support_roots.py`) implements it.
 - **Trust events** ([spec/TRUST.md](spec/TRUST.md) §Trust Events): `support_added` replaces `citation_added` and `reinforcement_update`. Events written under v2.3 or earlier may record increases from citation alone; readers recompute effective confidence and do not rewrite them.
 - **Conformance** ([spec/TRUST.md](spec/TRUST.md) §Conformance): an implementation that supports trust MUST treat `trace.parent` and `cites`, `extends` and `refines` relations as lineage edges, count support by distinct lineage roots, and never raise effective confidence from a citation alone.
 - **Summaries:** the confidence tables in the README and [spec/PROTOCOL.md](spec/PROTOCOL.md) §Trust, the trust paragraph of [spec/OKF.md](spec/OKF.md) and the workflow example no longer say that citations raise confidence.
 
+### Added: principles that say what holds them
+- **Genesis Key 1.1, `principles`** ([spec/GENESIS.md](spec/GENESIS.md) §principles): an optional section that adopts a bundle of the owner's principles at a digest. It is declarative, and it is delivered to agent sessions with the holding each principle can establish.
+- **OKF `x-mentu` 0.2, `held_by`** ([spec/OKF.md](spec/OKF.md) §Held by): what holds a document's statement. The kinds are `gate`, `constraint` (a Genesis Key path) and `monitor` (a Monitor Protocol monitor). A document without it is declared only.
+- **One `governance` marker.** The pin of a governing key carries `digest` and `mode`, and, when it replaces an earlier pin, `previous`, `revision` and `reason`.
+
+### Corrections (no change in meaning)
+- The chain is described by the ledger head a row was appended after, in place of "the one before it" (PROTOCOL.md, LEDGER.md, README, the workflow example). Canonical ancestry has been normative since v2.2.
+- Six invariants, five of them required; the README lists the sixth.
+- `partially_verified` is in the ledger's field table.
+- `reopen` returns to `claimed` in both diagrams, which now also show `release` and the direct close. EXECUTION.md no longer names a `reopened` state.
+- `compute_state` stores the evidence of a submission.
+- **The hash input.** PROTOCOL.md said the hash excludes `hash` and `prevHash`; LEDGER.md, the verifier and every existing ledger set both to the empty string and keep the keys. PROTOCOL.md now says what LEDGER.md says, and LEDGER.md is normative. An implementation written from PROTOCOL.md alone computed hashes the verifier rejects, and should check.
+- No key inside a signal may be named `hash` or `prevHash` other than the two envelope fields; a digest inside a payload is written under `digest`.
+
+### Left for a later version
+- Attested authority and the reading of `human_verified` (the label's meaning is unchanged here).
+- Approvals bound to the submission they accept.
+- Supersession and demotion of signals, an order bound beyond the writer, and a named trust function.
+- A profile for governed ledgers. The `profile` marker exists; the specification defines no profile.
+
 ### Repository
 - Tests for the support computation (`tests/test_support_roots.py`): paired histories with equal citation counts and different numbers of independent roots, on which the v2.3 rule, counting citations, and this one disagree.
+- Tests for the replay and the example ledger (`tests/test_replay_state.py`). The example is built by the tests, so it cannot drift from the rules.
 
 ## v2.3 — 2026-09-24 (verdicts that state what they checked)
 

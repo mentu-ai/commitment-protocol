@@ -27,6 +27,10 @@ unhashed rows and concurrency forks). Therefore:
              marker (kind == "lane_cutover"), after which they are violations.
   - session_anchor markers (kind == "session_anchor") document an intentional
              re-anchor and are exempt from break counting.
+  - regime markers (kind == "regime", 2.5) declare the reader rules a ledger's
+             writers rely on from that row. One whose body says
+             `closes_unhashed_lane: true` closes the unhashed lane exactly as a
+             lane_cutover does. Every regime marker found is reported.
   - GENESIS/IMPORT ANCHOR = the FIRST hashed row of the file. On an imported or
              rotated ledger it legitimately links to the head of a prior file
              (a hash absent from this one). It is the file's genesis anchor, not
@@ -89,6 +93,7 @@ def verify(path, profile="v2.2"):
     seen_hashes = {}        # hash -> first line it appeared on
     parent_children = {}    # prevHash -> count of rows claiming it as parent
     cutover_line = None     # line index of the most recent lane_cutover marker
+    regimes = []            # every regime marker (2.5), in file order
     genesis_anchor = None   # {line, prevHash} of the file's first hashed row
     first_hashed_seen = False
     rows = []               # (line, hash, prevHash) of every hashed row, in file order
@@ -108,6 +113,15 @@ def verify(path, profile="v2.2"):
 
             if kind == "lane_cutover":
                 cutover_line = lineno
+            if kind == "regime" and s.get("op") == "annotate":
+                body = s["payload"].get("regime")
+                body = body if isinstance(body, dict) else {}
+                regimes.append({"line": lineno, "id": s.get("id"), "hashed": has_hash,
+                                "spec_version": body.get("spec_version"),
+                                "reader_rules_version": body.get("reader_rules_version"),
+                                "closes_unhashed_lane": bool(body.get("closes_unhashed_lane"))})
+                if body.get("closes_unhashed_lane"):
+                    cutover_line = lineno
 
             if not has_hash:
                 unhashed += 1
@@ -171,6 +185,7 @@ def verify(path, profile="v2.2"):
         "chain_forks": forks,
         "genesis_anchor": genesis_anchor,
         "cutover_present": cutover_line is not None,
+        "regimes": regimes,
         "first_bad": first_bad,
         "first_break": first_break,
         "coverage": coverage,
@@ -180,8 +195,12 @@ def verify(path, profile="v2.2"):
     }
 
 
-def _coverage(rows):
-    """Place every hashed row relative to the ancestry of the last one."""
+def placement(rows):
+    """Where the chain places each hashed row, relative to the ancestry of the last one.
+
+    rows: (line, hash, prevHash) of every hashed row, in file order.
+    Returns {line: "canonical" | "branch" | "detached"}.
+    """
     by_hash = {}
     for line, h, _ in rows:
         by_hash.setdefault(h, line)
@@ -211,22 +230,25 @@ def _coverage(rows):
             reaches[seen] = answer
         return answer
 
-    fork_rows = detached_rows = 0
-    first_detached = None
+    placed = {}
     for line, _, _ in rows:
         if line in canonical:
-            continue
-        if reaches_ancestry(line):
-            fork_rows += 1
+            placed[line] = "canonical"
         else:
-            detached_rows += 1
-            first_detached = first_detached or line
+            placed[line] = "branch" if reaches_ancestry(line) else "detached"
+    return placed
+
+
+def _coverage(rows):
+    """Count the rows by where the chain places them."""
+    placed = placement(rows)
+    detached = [line for line, _, _ in rows if placed[line] == "detached"]
     return {
         "hashed_rows": len(rows),
-        "canonical_rows": len(canonical),
-        "fork_rows": fork_rows,
-        "detached_rows": detached_rows,
-        "first_detached_line": first_detached,
+        "canonical_rows": sum(1 for where in placed.values() if where == "canonical"),
+        "fork_rows": sum(1 for where in placed.values() if where == "branch"),
+        "detached_rows": len(detached),
+        "first_detached_line": detached[0] if detached else None,
         "order_bound_by_content_hash": False,
     }
 
@@ -277,6 +299,13 @@ def main():
     print(f"  placed by the chain  : {cov['canonical_rows']} on the ancestry, "
           f"{cov['fork_rows']} on branches, {cov['detached_rows']} detached"
           + (f" (first at line {cov['first_detached_line']})" if cov["detached_rows"] else ""))
+    if r["regimes"]:
+        last = r["regimes"][-1]
+        print(f"  regime markers       : {len(r['regimes'])}  (latest at line {last['line']}: "
+              f"spec {last['spec_version']}, reader rules {last['reader_rules_version']}"
+              + (", closes the unhashed lane" if last["closes_unhashed_lane"] else "") + ")")
+    else:
+        print("  regime markers       : none (the reader rules are the reader's choice)")
     if r["cutover_present"] and r["unhashed_post_cutover"]:
         print(f"  POST-CUTOVER unhashed: {r['unhashed_post_cutover']}  (chain violations)")
     result = {
