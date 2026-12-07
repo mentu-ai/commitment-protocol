@@ -18,7 +18,7 @@ An agent cannot declare its own confidence. A signal cannot assert its own trust
 | Value | When Set | Mutable | Description |
 |-------|----------|---------|-------------|
 | `asserted_confidence` | Creation | Never | What the mechanical model computed at insertion time. Frozen. |
-| `effective_confidence` | Recomputed | On independent support, contradiction | Current trust accounting for independent support and contradiction (v2.4). |
+| `effective_confidence` | Recomputed | On independent support, contradiction | Current trust accounting for independent support and contradiction (2.5). |
 | `current_confidence` | Read time | Never stored | Effective confidence × temporal decay. |
 
 `asserted_confidence` is a fact about creation. `effective_confidence` is a fact about the graph. `current_confidence` is a fact about now.
@@ -79,7 +79,7 @@ Decay is applied at read time. Stored values do not change.
 
 Effective confidence starts at asserted confidence and changes as the graph evolves:
 
-### Lineage (v2.4)
+### Lineage (2.5)
 
 A signal's **lineage edges** are the IDs in its `trace.parent` and the targets
 of its relations of type `cites`, `extends` and `refines`. A `contradicts`
@@ -93,7 +93,7 @@ source. The walk visits each signal once, so it ends even on a cycle (which
 needs an edge that names its own signal or one appended later). A cycle that
 reaches no root contributes none.
 
-### Citation (v2.4)
+### Citation (2.5)
 
 Signal B **cites** signal A when one of B's lineage edges names A. A citation
 records that B depends on A. That measures use, not support, and by itself a
@@ -105,7 +105,7 @@ NOT fold it into effective confidence. Use and support are different facts.
 
 When signal C contradicts signal A, A's effective confidence decreases. Being contradicted is evidence of doubt.
 
-### Independent Support (v2.4)
+### Independent Support (2.5)
 
 A signal B that cites A brings to A only the roots of B that are not roots of
 A. A's **support** is the union of what every citer brings:
@@ -139,13 +139,13 @@ Every confidence change is an explainable event:
 
 | Event Type | Trigger | Direction |
 |------------|---------|-----------|
-| `support_added` | A signal that cites A brings a root not yet in A's support (v2.4) | A ↑ |
+| `support_added` | A signal that cites A brings a root not yet in A's support (2.5) | A ↑ |
 | `contradiction_detected` | Signal C contradicts signal A | A ↓ |
 | `decay_applied` | Time passes | A ↓ |
 
 Each event records: signal ID, event type, old confidence, new confidence, cause signal ID, reason, timestamp. For `support_added` the cause is the citing signal, and the reason names the roots it brought.
 
-**Reading earlier records.** Before v2.4 a citation raised the cited signal's
+**Reading earlier records.** Before 2.5 a citation raised the cited signal's
 effective confidence by itself (`citation_added`), and further citations raised
 it again (`reinforcement_update`). Trust events written under v2.3 or earlier
 may therefore record increases from citation alone. Records are append-only, so
@@ -209,15 +209,15 @@ A conforming implementation that supports trust MUST:
 3. Apply temporal decay at read time, not at write time
 4. Record trust events for every effective confidence change
 5. Propagate trust changes through the citation graph
-6. Treat `trace.parent` entries and `cites`, `extends` and `refines` relations as lineage edges, and nothing else (v2.4)
-7. Count support by distinct lineage roots, so that any number of signals derived from one root count once (v2.4)
-8. Never raise effective confidence from a citation alone, and never fold a citation count into it (v2.4)
+6. Treat `trace.parent` entries and `cites`, `extends` and `refines` relations as lineage edges, and nothing else (2.5)
+7. Count support by distinct lineage roots, so that any number of signals derived from one root count once (2.5)
+8. Never raise effective confidence from a citation alone, and never fold a citation count into it (2.5)
 
 A conforming implementation MAY:
 1. Override default weights via Genesis Key
 2. Define additional components beyond the seven defaults
 3. Implement custom decay functions
-4. Report a citation count (`cited_by`) as a measure of use (v2.4)
+4. Report a citation count (`cited_by`) as a measure of use (2.5)
 
 ---
 
