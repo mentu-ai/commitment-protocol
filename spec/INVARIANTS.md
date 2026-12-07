@@ -1,13 +1,13 @@
 # Protocol Invariants
 
-**Version**: 2.2
+**Version**: 2.5
 **Status**: Stable
 
 ---
 
 ## Overview
 
-Five invariants govern every operation on the ledger. Break any one and the system's guarantees fail.
+Six invariants govern every operation on the ledger. Five are required; read-before-act is recommended. Break a required one and the system's guarantees fail.
 
 ---
 
@@ -45,7 +45,7 @@ the out-of-chain lane (grandfathered before a `lane_cutover` marker). See
 [LEDGER.md](./LEDGER.md) §Chain integrity for the full classification, the typed
 `session_anchor` / `lane_cutover` markers, and the reference verifier.
 
-The hash excludes `hash` and `prevHash` from its own computation. See [LEDGER.md](./LEDGER.md) for the algorithm.
+The hash is computed with `hash` and `prevHash` set to the empty string (the keys are kept). See [LEDGER.md](./LEDGER.md), which is normative for the algorithm.
 
 ---
 
@@ -125,4 +125,4 @@ of the run outranks completeness of the audit at this boundary.
 
 ---
 
-*Five rules. The ledger is only as strong as its weakest invariant.*
+*Six rules, five of them required. The ledger is only as strong as its weakest invariant.*

@@ -245,7 +245,7 @@ A sequence is a composition of commitments, not a separate state machine. Every 
 Sequence state is never stored. It is computed from child commitment states:
 
 ```
-If any child is claimed/in_review/reopened → "running"
+If any child is claimed/in_review          → "running"
 If all children are closed                 → "completed"
 If no children are claimed and none closed → "pending"
 ```

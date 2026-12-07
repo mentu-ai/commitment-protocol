@@ -12,7 +12,7 @@ The Commitment Protocol is an accountability ledger for agent work. It defines h
 The name follows the multi-agent-systems literature on commitments, in which a commitment is an obligation from one party to another that operations create, discharge or cancel (Singh, *An ontology for commitments in multiagent systems*, 1999; Yolum and Singh, *Flexible protocol specification and execution*, 2002). This protocol records such obligations for agent work and requires evidence to close them. Mentu is one implementation.
 
 The protocol is:
-- **Append-only, hash-chained** — Nothing edited or deleted. Every entry links to the one before it.
+- **Append-only, hash-chained** — Nothing edited or deleted. Every entry links to the ledger head it was appended after (with one writer, the line above it).
 - **Replay-based** — State is computed, never stored
 - **Evidence-required** — Closure requires proof
 - **Mechanically trusted** — Trust is computed from observation, not self-reported
@@ -23,7 +23,7 @@ The protocol is:
 
 1. **Commitments trace to observations** — Every `commit` references a `capture`
 2. **Closure requires evidence** — Every `close` or `approve` references proof
-3. **Append-only, hash-chained** — The ledger only grows. Every entry carries the hash of the one before it.
+3. **Append-only, hash-chained** — The ledger only grows. Every entry carries the hash of the ledger head it was appended after (with one writer, the line above it).
 
 ---
 
@@ -83,24 +83,14 @@ Full schema in [LEDGER.md](./LEDGER.md).
 ### Commitment States
 
 ```
-                    ┌──────────────────────────────────┐
-                    │                                  │
-                    ▼                                  │
-┌──────┐  claim  ┌─────────┐  submit  ┌───────────┐   │
-│ open │────────▶│ claimed │─────────▶│ in_review │   │
-└──────┘         └─────────┘          └───────────┘   │
-                    ▲   │                 │    │       │
-                    │   │ release         │    │       │
-                    │   ▼                 │    │       │
-                    │ (open)          approve  reopen  │
-                    │                     │    │       │
-                    │                     ▼    ▼       │
-                    │              ┌────────┐ ┌────────┐
-                    │              │ closed │ │reopened│
-                    │              └────────┘ └───┬────┘
-                    │                             │
-                    └─────────────────────────────┘
-                              (claim)
+┌──────┐  claim  ┌─────────┐  submit  ┌───────────┐  approve  ┌────────┐
+│ open │────────▶│ claimed │─────────▶│ in_review │──────────▶│ closed │
+└──────┘         └─────────┘          └───────────┘           └────────┘
+   ▲               │ │  ▲                   │                     ▲
+   │   release     │ │  │      reopen       │                     │
+   └───────────────┘ │  └───────────────────┘                     │
+                     │            close (direct path)             │
+                     └────────────────────────────────────────────┘
 ```
 
 | State | Meaning |
@@ -123,7 +113,7 @@ Every signal carries two hash fields:
 | Field | Description |
 |-------|-------------|
 | `hash` | SHA-256 of this signal's content |
-| `prevHash` | SHA-256 of the previous signal |
+| `prevHash` | The `hash` of the ledger head this signal was appended after |
 
 The genesis signal has `prevHash` of 64 zeros:
 
@@ -131,9 +121,9 @@ The genesis signal has `prevHash` of 64 zeros:
 0000000000000000000000000000000000000000000000000000000000000000
 ```
 
-Hash computation: SHA-256 of the canonical JSON representation (sorted keys, no whitespace) of the signal, **excluding** `hash` and `prevHash` from the input. See [LEDGER.md](./LEDGER.md) for the algorithm.
+Hash computation: SHA-256 of the canonical JSON representation (sorted keys, no whitespace) of the signal with `hash` and `prevHash` set to the empty string (the keys are kept), as specified in [LEDGER.md](./LEDGER.md), which is normative for the algorithm.
 
-A conforming implementation MUST verify the chain on read. If `signal[n].prevHash != signal[n-1].hash`, the chain is broken.
+A conforming implementation MUST verify the chain on read, by canonical ancestry: a `prevHash` that resolves to no earlier hashed row is a break ([LEDGER.md](./LEDGER.md) §Chain integrity). With one writer, the head is the line above.
 
 ---
 
@@ -274,7 +264,7 @@ Every operation follows this structure:
 | `actor` | Yes | Who performed the operation |
 | `workspace` | Yes | Workspace name |
 | `hash` | Yes | SHA-256 content hash |
-| `prevHash` | Yes | SHA-256 of previous signal |
+| `prevHash` | Yes | `hash` of the ledger head this signal was appended after |
 | `payload` | Yes | Operation-specific data |
 | `syncScope` | No | Sync boundary (default: implementation-defined) |
 | `semantic` | No | Entities, intent, domain tags |
@@ -312,7 +302,7 @@ Every operation follows this structure:
 - IDs are globally unique within workspace
 - Operations are ordered by append sequence, not timestamp
 - Ledger is append-only
-- Merkle chain is continuous — `signal[n].prevHash == signal[n-1].hash`
+- Every hashed signal's `prevHash` resolves to the `hash` of an earlier hashed row (canonical ancestry)
 
 ### Epistemic
 - Signals of kind `finding`, `step_result`, `learning` MUST have `trace.parent` (citation gate K1)
@@ -344,6 +334,7 @@ def compute_state(ledger, commitment_id):
                 state["owner"] = None
             case "submit":
                 state["state"] = "in_review"
+                state["submitted_evidence"] = signal.payload.get("evidence")
             case "approve":
                 state["state"] = "closed"
                 state["evidence"] = state.get("submitted_evidence")

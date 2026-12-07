@@ -199,7 +199,7 @@ Six signals. One unbroken chain. Observation → obligation → claim → eviden
 3. **Evidence cites its source** — `trace.parent` links evidence to the original observation
 4. **Trust is mechanical** — 0.85 from seven weighted observations, not self-reported
 5. **Human approval is human-verified** — Different trust level than machine verification
-6. **Hash chain is unbroken** — Every signal links to the one before it
+6. **Hash chain is unbroken** — Every signal links to the ledger head it was appended after
 7. **Everything recorded** — Full audit trail, tamper-evident
 
 ---

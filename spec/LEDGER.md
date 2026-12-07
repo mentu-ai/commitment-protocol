@@ -40,7 +40,7 @@ Each line is a complete JSON object representing one EpistemicSignal.
 | Field | Required | Type | Description |
 |-------|----------|------|-------------|
 | `hash` | Yes | string | SHA-256 content hash of this signal |
-| `prevHash` | Yes | string | SHA-256 hash of previous signal. Genesis: 64 zeros. |
+| `prevHash` | Yes | string | `hash` of the ledger head this signal was appended after. Genesis: 64 zeros. |
 
 ### Sync
 
@@ -79,7 +79,7 @@ Each line is a complete JSON object representing one EpistemicSignal.
 | Field | Required | Type | Description |
 |-------|----------|------|-------------|
 | `trust.confidence` | No | number | Asserted confidence (0.0–1.0). Frozen at creation. |
-| `trust.verification` | No | string | `unverified`, `machine_verified`, `human_verified` |
+| `trust.verification` | No | string | `unverified`, `partially_verified`, `machine_verified`, `human_verified` (defined in [TRUST.md](./TRUST.md)) |
 | `trust.chain` | No | string[] | Mechanical checks that produced the confidence score |
 | `trust.decayHalfLifeDays` | No | integer | Decay half-life in days |
 
@@ -421,7 +421,7 @@ def compute_hash(signal):
 > (`protocol/examples/sample-ledger.jsonl`) are both computed with this
 > algorithm; run the verifier against a real `.mentu/ledger.jsonl` to confirm.
 
-The `prevHash` field is the `hash` of the immediately preceding signal in the ledger. For the first signal (genesis), `prevHash` is:
+The `prevHash` field is the `hash` of the ledger head the signal was appended after. With one writer that is the line above it; with several, see §Chain integrity. For the first signal (genesis), `prevHash` is:
 
 ```
 0000000000000000000000000000000000000000000000000000000000000000

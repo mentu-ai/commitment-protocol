@@ -37,7 +37,7 @@ For a working CLI, see [Agent Workflow](#agent-workflow) below.
 
 1. **Commitments trace to observations.** Every obligation has an origin.
 2. **Closure requires evidence.** Proving done, not marking done.
-3. **Append-only, hash-chained.** Nothing edited. Nothing deleted. Every entry carries the hash of the one before it.
+3. **Append-only, hash-chained.** Nothing edited. Nothing deleted. Every entry carries the hash of the ledger head it was appended after (with one writer, the line above it).
 
 ---
 
@@ -105,9 +105,9 @@ State machine:
 
 ```
   open ──claim──▶ claimed ──submit──▶ in_review ──approve──▶ closed
-    ▲                │                     │
-    └──release───────┘                     │
-    └──────────────────────reopen──────────┘
+    ▲              │ │ ▲                  │                    ▲
+    └──release─────┘ │ └─────reopen───────┘                    │
+                     └───────────close (direct path)───────────┘
 ```
 
 ---
@@ -160,7 +160,7 @@ They form a closed algebra. Any primitive embeds any other without modification.
 
 ## Merkle Chain
 
-Every signal carries the SHA-256 hash of the one before it. The genesis signal links to 64 zeros. A signal's own hash covers its content but not that link, so what a verifier can establish about order is which rows the chain places, and it says so ([LEDGER.md §Verdict and coverage](./spec/LEDGER.md)).
+Every signal carries the SHA-256 hash of the ledger head it was appended after (with one writer, the line above it). The genesis signal links to 64 zeros. A signal's own hash covers its content but not that link, so what a verifier can establish about order is which rows the chain places, and it says so ([LEDGER.md §Verdict and coverage](./spec/LEDGER.md)).
 
 ```python
 import hashlib, json
@@ -214,13 +214,14 @@ is a few lines of Python, so any agent that can append to a file can participate
 
 ---
 
-## Five Invariants
+## Six Invariants
 
 1. **Append-only.** Signals are never updated or deleted.
 2. **Chain integrity.** Every `prevHash` resolves to an earlier hashed row, and a verifier states which rows the chain places ([LEDGER.md](./spec/LEDGER.md) §Verdict and coverage).
 3. **Citation gate.** Findings must reference their source.
 4. **Mechanical trust.** Computed from observation, never self-reported.
 5. **Read before act.** Query prior evidence before acting. *(recommended)*
+6. **Inputs are events.** Content injected into a run is recorded as a signal before it is consumed.
 
 [Full invariant specification →](./spec/INVARIANTS.md)
 
