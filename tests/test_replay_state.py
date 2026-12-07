@@ -360,6 +360,38 @@ class LedgerLevelTests(unittest.TestCase):
         result, _ = run(book)
         self.assertEqual(result["summary"]["orphans"][0]["code"], "E_REF_NOT_FOUND")
 
+    def test_a_commit_without_an_id_creates_nothing_and_is_reported(self):
+        book = Book()
+        opened(book)
+        book.add("commit", "human:ana", "2026-12-07T18:01:00Z",
+                 {"body": "no id", "kind": "commitment"}, hashed=False)
+        del book.rows[-1]["id"]
+        book.add("commit", "human:ana", "2026-12-07T18:02:00Z",
+                 {"body": "no id either", "kind": "commitment"}, hashed=False)
+        del book.rows[-1]["id"]
+        result, _ = run(book)
+        self.assertEqual(len(result["commitments"]), 1)
+        self.assertEqual([o["code"] for o in result["summary"]["orphans"]],
+                         ["E_MISSING_FIELD", "E_MISSING_FIELD"])
+
+    def test_an_outcome_record_that_names_nothing_touches_no_commitment(self):
+        book = Book()
+        _, cmt = opened(book)
+        book.add("annotate", "agent:reviewer", "2026-12-07T18:01:00Z",
+                 {"body": "checked something", "kind": "outcome", "value": "established"}, hashed=False)
+        _, by_id = run(book)
+        self.assertNotIn("unhashed_rows", by_id[cmt]["gaps"])
+
+    def test_a_reference_whose_id_is_not_text_is_not_read(self):
+        book = Book()
+        mem, cmt = opened(book)
+        book.add("close", "human:ana", "2026-12-07T18:05:00Z",
+                 {"body": "done", "kind": "verdict", "commitment": cmt, "evidence": mem,
+                  "evidence_refs": [{"ns": "git", "id": {"path": "a"}}, {"ns": "ledger", "id": mem}]})
+        _, by_id = run(book)
+        self.assertEqual(by_id[cmt]["evidence_refs"], [{"ns": "ledger", "id": mem}])
+        self.assertEqual(by_id[cmt]["attainment"], "cited")
+
     def test_the_v23_function_agrees_where_no_row_is_refused(self):
         result = replay_state.replay(str(ROOT / "examples" / "sample-ledger.jsonl"), AS_OF)
         only = result["commitments"][0]

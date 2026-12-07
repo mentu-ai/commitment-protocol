@@ -85,7 +85,7 @@ def evidence_refs(payload):
     typed = payload.get("evidence_refs")
     if isinstance(typed, list):
         for ref in typed:
-            if isinstance(ref, dict) and isinstance(ref.get("ns"), str) and "id" in ref:
+            if isinstance(ref, dict) and isinstance(ref.get("ns"), str) and isinstance(ref.get("id"), str):
                 refs.append(dict(ref))
     legacy = payload.get("evidence")
     legacy = [legacy] if isinstance(legacy, str) else (legacy if isinstance(legacy, list) else [])
@@ -219,17 +219,21 @@ def replay(path, as_of=None):
                             held.lines.add(line)
 
             if op == "commit":
+                if not isinstance(row_id, str) or not row_id:
+                    # A commitment needs an id to be named by. This row creates nothing.
+                    orphans.append({"line": line, "id": None, "op": op, "names": None,
+                                    "code": "E_MISSING_FIELD"})
+                    continue
                 if row_id in seen_ids:
                     if row_id in commitments:
                         refuse(commitments[row_id], row, "E_DUPLICATE_ID")
                 else:
                     commitments[row_id] = Commitment(row, line)
                     order.append(row_id)
-                if isinstance(row_id, str):
-                    seen_ids.setdefault(row_id, line)
+                seen_ids.setdefault(row_id, line)
                 continue
 
-            if isinstance(row_id, str):
+            if isinstance(row_id, str) and row_id:
                 seen_ids.setdefault(row_id, line)
 
             if op not in ("claim", "release", "submit", "approve", "reopen", "close", "annotate"):
@@ -239,9 +243,9 @@ def replay(path, as_of=None):
                 continue
             c = commitments.get(target)
             if c is None:
-                if op == "annotate" and kind == "outcome":
+                if op == "annotate" and kind == "outcome" and isinstance(target, str) and target:
                     # An outcome record may name a closure; find its commitment.
-                    c = next((x for x in commitments.values() if x.close_id == target), None)
+                    c = next((commitments[i] for i in order if commitments[i].close_id == target), None)
                 if c is None:
                     if op != "annotate":
                         orphans.append({"line": line, "id": row_id, "op": op, "names": target,
