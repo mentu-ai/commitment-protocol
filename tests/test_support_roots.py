@@ -71,7 +71,7 @@ def old_rule(led, target):
 
 
 def new_rule(led, target):
-    """TRUST.md v2.4: only the number of distinct roots in A's support can raise it."""
+    """TRUST.md 2.5: only the number of distinct roots in A's support can raise it."""
     return len(support_roots.support(led, target))
 
 

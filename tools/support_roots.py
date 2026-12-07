@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Reference computation of independent support (spec/TRUST.md, v2.4 draft).
+r"""Reference computation of independent support (spec/TRUST.md, 2.5).
 
 A citation records that one signal depends on another. That measures use, not
 support. What the ledger can establish about support is how many independent
