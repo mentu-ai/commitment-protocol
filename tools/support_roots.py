@@ -124,6 +124,9 @@ def report(ledger, signal_id):
 
 def main():
     args = sys.argv[1:]
+    if "-h" in args or "--help" in args:
+        print(__doc__.strip())
+        return
     if len(args) != 2:
         print("usage: support_roots.py LEDGER SIGNAL_ID", file=sys.stderr)
         sys.exit(64)

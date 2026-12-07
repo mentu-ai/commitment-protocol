@@ -438,6 +438,9 @@ def replay(path, as_of=None):
 
 def main():
     argv = sys.argv[1:]
+    if "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+        return
     as_json = "--json" in argv
     argv = [a for a in argv if a != "--json"]
     as_of = None

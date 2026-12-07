@@ -120,7 +120,7 @@ optional, and an absent field means "not stated".
 
 | Field | What it says |
 |-------|--------------|
-| `evidence_refs` | Evidence by namespace: a row of this ledger, a commit, a URL, a Monitor Protocol observation |
+| `evidence_refs` | Evidence by namespace: a row of this ledger, a commit, a URL, an observation of the [Monitor Protocol](https://github.com/mentu-ai/monitor-protocol) |
 | `claim.generation`, `lease_until`, `takes_over` | Which holding this is, when it ends, and which ended holding it takes over |
 | `annotate` of kind `progress` | What changed and what is next; from the holder it renews the lease |
 | `release.disposition` | `relinquished`, `blocked`, `refused`, `expired` or `interrupted` |

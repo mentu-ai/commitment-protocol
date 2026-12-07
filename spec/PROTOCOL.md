@@ -72,7 +72,7 @@ Full schema in [LEDGER.md](./LEDGER.md).
 |-----------|--------|
 | `submit` | Request closure. Enters `in_review`. |
 | `approve` | Accept submission. Transitions to `closed`. |
-| `reopen` | Reject or dispute. Returns to `claimed`. |
+| `reopen` | Reject or dispute. Returns to `claimed` (to `open` if nobody holds the commitment). |
 
 `link`, `dismiss`, and `triage` from v1.0 become annotation kinds — not protocol operations. Use `annotate` with `kind: "link"`, `kind: "dismiss"`, or `kind: "triage"`.
 
@@ -307,8 +307,10 @@ Every operation follows this structure:
 - An evidence ID in any other namespace (a CIR signal, a URL, a commit) is
   recorded but not resolved by the ledger; its verification belongs to a
   verifier that can reach it
-- A typed reference with `ns: ledger` (2.5) MUST name an earlier row. One that
-  names a later row, or the row that carries it, is `E_REF_FORWARD`
+- A typed reference with `ns: ledger` (2.5) MUST name an earlier row. A writer
+  refuses one that names a later row, or the row that carries it, with
+  `E_REF_FORWARD`. A replay that meets such a row in a ledger admits it and
+  reports the gap `unresolved_refs`: the reference establishes nothing
 - A legacy evidence string outside the ledger's prefixes is untyped (2.5): it is
   recorded, and it establishes nothing
 
@@ -355,10 +357,11 @@ as-of time give the same answer.
 | `close` | the commitment is not `closed`, and the row carries evidence (`evidence`, `evidence_refs` or `duplicate_of`) | `closed`, with the row's outcome |
 
 Any other row that names the commitment is not admitted: a claim on a closed
-commitment (`E_ALREADY_CLOSED`), a claim on a live holding
-(`E_ALREADY_CLAIMED`), a release or a submission by someone who does not hold it
-(`E_NOT_OWNER`), a close without evidence (`E_MISSING_FIELD`), an approval or a
-reopening from a state that does not allow it (`E_CONSTRAINT_VIOLATED`), a second
+commitment, and any release, submission, approval or close on one
+(`E_ALREADY_CLOSED`), a claim on a live holding (`E_ALREADY_CLAIMED`), a release or a submission by someone who does not hold it
+(`E_NOT_OWNER`), a close without evidence (`E_MISSING_FIELD`), an approval of a
+commitment that is not in review or a reopening of one that is neither in
+review nor closed (`E_CONSTRAINT_VIOLATED`), a second
 commit under an ID already used (`E_DUPLICATE_ID`). A row that names a commitment
 no `commit` row created is reported apart (`E_REF_NOT_FOUND`). Annotations other
 than `progress` never change state.
@@ -377,10 +380,12 @@ leased until that time.
   "generation": 2,
   "lease_until": "2026-12-07T19:45:00Z",
   "lease": "ended",
+  "lease_from_regime": false,
   "outcome": null,
   "evidence_refs": [],
   "attainment": null,
   "inadmissible": [{"id": "op_xxxxxxxx", "op": "claim", "code": "E_ALREADY_CLAIMED"}],
+  "declines": [],
   "as_of_head": "815fd202…",
   "as_of_time": "2026-12-07T20:00:00Z",
   "reader_rules": "2.5",
@@ -390,7 +395,12 @@ leased until that time.
 
 - `holder` is the actor that holds the commitment, or that held it when it
   closed.
-- `lease` is `none`, `live` or `ended`, computed against `as_of_time`.
+- `lease` is `none`, `live` or `ended`, computed against `as_of_time`, and
+  `null` when nobody holds the commitment. `lease_from_regime` is `true` when
+  the lease comes from a regime marker's `legacy_lease_until` and not from the
+  claim.
+- `declines` lists the refusals recorded while the commitment was open, each
+  with the row's `id` and the actor (`by`).
   **`as_of_time` is an input to replay.** A reader that does not receive one uses
   the present and says which time it used.
 - `as_of_head` is the hash of the last hashed row read.
@@ -476,7 +486,11 @@ def compute_state(ledger, commitment_id):
 ```
 
 It applies every row. On a ledger with no row that the table above would refuse,
-it and the 2.5 replay agree on state and holder.
+it and the 2.5 replay agree on state and holder, with two exceptions that the
+table states. A `reopen` of a commitment nobody holds returns it to `open`, where
+this function says `claimed`. A `claim` by the holder while the commitment is
+`in_review` renews the lease and leaves it `in_review`, where this function
+says `claimed`.
 
 ---
 
@@ -587,7 +601,8 @@ A conforming 2.5 implementation additionally MUST:
 14. Preserve every field of a row it reads, including fields it does not know,
     and never fill an absent optional field with a default
 15. Read typed evidence references, resolve `ledger` references backwards only
-    (`E_REF_FORWARD`), and read an untyped legacy string as establishing nothing
+    (a writer refuses a forward one with `E_REF_FORWARD`; a replay reports it as
+    unresolved), and read an untyped legacy string as establishing nothing
 16. Compute a claim's generation by replay, and refuse a takeover of a holding
     whose lease has not ended
 17. Compute state by the replay of §Replay: a row that is not admitted changes

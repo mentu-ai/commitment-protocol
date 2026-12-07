@@ -1,9 +1,8 @@
 # Changelog
 
-## Unreleased — 2.5 (acceptance, independent support, principles)
+## v2.5 — 2026-12-07 (acceptance, independent support, principles)
 
-One release that reconciles three drafts, each of which had called itself v2.4,
-and the corrections proposed for v2.3.1. There is no v2.4.
+This release follows v2.3. There is no v2.4.
 
 The ledger format and the hash algorithm are unchanged. Every new field is
 optional, and an absent field means "not stated". Every v2.3 ledger is a valid
@@ -42,7 +41,7 @@ place of citations. A ledger records the first with a `regime` marker.
 - The chain is described by the ledger head a row was appended after, in place of "the one before it" (PROTOCOL.md, LEDGER.md, README, the workflow example). Canonical ancestry has been normative since v2.2.
 - Six invariants, five of them required; the README lists the sixth.
 - `partially_verified` is in the ledger's field table.
-- `reopen` returns to `claimed` in both diagrams, which now also show `release` and the direct close. EXECUTION.md no longer names a `reopened` state.
+- `reopen` returns to `claimed` (to `open` when nobody holds the commitment) in both diagrams, which now also show `release` and the direct close. EXECUTION.md no longer names a `reopened` state.
 - `compute_state` stores the evidence of a submission.
 - **The hash input.** PROTOCOL.md said the hash excludes `hash` and `prevHash`; LEDGER.md, the verifier and every existing ledger set both to the empty string and keep the keys. PROTOCOL.md now says what LEDGER.md says, and LEDGER.md is normative. An implementation written from PROTOCOL.md alone computed hashes the verifier rejects, and should check.
 - No key inside a signal may be named `hash` or `prevHash` other than the two envelope fields; a digest inside a payload is written under `digest`.
@@ -51,7 +50,7 @@ place of citations. A ledger records the first with a `regime` marker.
 - Attested authority and the reading of `human_verified` (the label's meaning is unchanged here).
 - Approvals bound to the submission they accept.
 - Supersession and demotion of signals, an order bound beyond the writer, and a named trust function.
-- A profile for governed ledgers. The `profile` marker exists; the specification defines no profile.
+- A profile for governed ledgers. The `profile` marker exists; the specification defines no ledger profile.
 
 ### Repository
 - Tests for the support computation (`tests/test_support_roots.py`): paired histories with equal citation counts and different numbers of independent roots, on which the v2.3 rule, counting citations, and this one disagree.

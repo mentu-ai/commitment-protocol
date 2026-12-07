@@ -56,7 +56,7 @@ Each line is a complete JSON object representing one EpistemicSignal.
 | `payload.kind` | No | string | Signal kind: `observation`, `commitment`, `evidence`, `step_result`, `finding`, `learning`, `event`, `claim`, `submission`, `approval`, `verdict`, `reopen`, `session_anchor`, `lane_cutover` (v2.2 chain markers), `steer_message` (v2.2 Invariant 6), `model_call`, `tool_call`, `call_lane` (v2.2 execution lane), `fork` (v2.2 fork lineage), `progress`, `outcome`, `regime`, `profile`, `governance`, `op_refused` (2.5, §Acceptance fields and §Regime, profile and governance markers) |
 | `payload.source` | Conditional | string | Source signal ID. Required for `commit`. |
 | `payload.commitment` | Conditional | string | Commitment ID. Required for `claim`, `release`, `submit`, `approve`, `close`, `reopen`. |
-| `payload.evidence` | Conditional | string | Evidence signal ID. Required for `close`, `submit`. |
+| `payload.evidence` | Conditional | string | Evidence signal ID. Required for `close` and `submit`, unless `evidence_refs` (or, on `close`, `duplicate_of`) is present (2.5). |
 | `payload.summary` | No | string | Summary text for `submit`. |
 | `payload.reason` | No | string | Reason for `release`, `reopen`. |
 | `payload.comment` | No | string | Comment for `approve`. |
@@ -414,8 +414,10 @@ every ledger. A ledger that declares a profile (§Regime, profile and governance
 markers) may require them.
 
 The words are shared with the layers that already use them: the lease and
-generation follow the Monitor Protocol's lease, and the outcome and disposition
-values are the ones desk tools write.
+generation follow the lease of the
+[Monitor Protocol](https://github.com/mentu-ai/monitor-protocol), and the outcome
+and disposition values are the ones the tools of the
+[Desk Protocol](https://github.com/mentu-ai/desk-protocol) write.
 
 ### Evidence references
 
@@ -484,7 +486,9 @@ establishes nothing: it does not count as evidence that resolves.
 - **`takes_over`** names the claim row whose lease ended. A claim on a commitment
   that another actor holds is admitted only if that holder's lease had ended at
   the claiming row's own `ts` and the row names the holder's latest claim in
-  `takes_over`. Otherwise it is `E_ALREADY_CLAIMED`.
+  `takes_over`. A claim on a live holding, or one that names no `takes_over`, is
+  `E_ALREADY_CLAIMED`. One whose `takes_over` names a claim other than the
+  holder's latest is `E_STALE_GENERATION`.
 
 The end of a lease does not change the commitment's state. The commitment stays
 `claimed`, with a holder whose lease has ended, until a row changes it. A reader
@@ -802,7 +806,9 @@ object named after the kind.
 - **`profile`** (`payload.kind: "profile"`, `payload.profile: {name, version}`)
   declares that the ledger follows a named profile from this row on. A profile
   may turn a SHOULD of this specification into a MUST, for example by refusing a
-  direct close. The specification defines no profile.
+  direct close. The specification defines no ledger profile. (The verifier's
+  profiles, `v2.2` and `strict` in §Verdict and coverage, are a different thing:
+  they say how a verifier reads branches, and no row declares them.)
 
 - **`governance`** (`payload.kind: "governance"`) pins the key that governs the
   ledger ([GENESIS.md](./GENESIS.md)).

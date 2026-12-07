@@ -259,6 +259,9 @@ PROFILES = ("v2.2", "strict")
 
 def main():
     argv = sys.argv[1:]
+    if "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+        return
     as_json = "--json" in argv
     profile = "v2.2"
     if "--profile" in argv:

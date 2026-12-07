@@ -136,7 +136,7 @@ x-mentu:
 |---|---|---|
 | `gate` | a protocol clause or tool that refuses a violating record | as enforced, where the gate runs |
 | `constraint` | a path in the workspace's Genesis Key, such as `constraints.close.require_evidence` | as enforced where the implementation enforces the key; as observed at most where the key's gates only record |
-| `monitor` | a Monitor Protocol monitor | as observed, while the monitor exists and someone subscribes to it |
+| `monitor` | a monitor of the [Monitor Protocol](https://github.com/mentu-ai/monitor-protocol) | as observed, while the monitor exists and someone subscribes to it |
 
 - A document without `held_by` is declared only.
 - A reader that shows principles, to a person or an agent, shows the holding it could establish and

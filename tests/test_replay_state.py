@@ -407,6 +407,9 @@ def acceptance_example():
                    "commit": "0000000", "effective_from": "2026-12-07T18:00:00Z",
                    "affects": ["claims", "closures", "evidence"], "closes_unhashed_lane": True}},
         row_id="ann_0000aa01")
+    b.add("annotate", "system:setup", "2026-12-07T18:00:00Z", {
+        "body": "Rows without a hash are not accepted after this row", "kind": "lane_cutover"},
+        row_id="ann_0000aa0f")
     mem = b.add("capture", "human:ana", "2026-12-07T18:01:00Z",
                 {"body": "Checkout fails on an empty cart", "kind": "observation"}, row_id="mem_0000aa02")
     cmt = b.add("commit", "human:ana", "2026-12-07T18:02:00Z", {
