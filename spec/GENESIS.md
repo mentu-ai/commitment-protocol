@@ -1,7 +1,7 @@
 # Genesis Key
 
-**Version**: 1.0
-**Status**: Stable
+**Version**: 1.1 (draft)
+**Status**: 1.0 is stable; 1.1 adds the optional `principles` section
 
 ---
 
@@ -258,6 +258,35 @@ federation:
     - "acme-corp/backend"
     - "acme-corp/mobile"
 ```
+
+### principles
+
+Optional (1.1). Adopts a bundle of the owner's principles, at a digest. The principles themselves are
+OKF documents of type `Constitutional Principle`, each saying what holds it (`x-mentu.held_by`, see
+[OKF.md](./OKF.md)). The key only adopts them.
+
+```yaml
+principles:
+  bundle: "docs/principles"   # relative to the workspace root
+  sha256: "ed31d485…"         # the bundle digest
+```
+
+The digest is the SHA-256 of the bundle's manifest. The manifest has one line for every `.md` file in
+the bundle, sorted by bundle-relative path, in the form `shasum -a 256` prints:
+`<sha256 of the file>  <path>`.
+
+- **Declarative.** The section changes no permission, constraint, validation or trust outcome.
+- **Adopted at a digest.** If the bundle no longer matches the digest, nothing in it is adopted, and a
+  reader says so.
+- **Delivered with its holding.** An implementation that starts agent sessions SHOULD present the
+  adopted principles at session start. It shows each with the holding it can establish, never more.
+  A principle whose holder it cannot resolve is shown as declared.
+- **Amended like the rest of the key.** Changing a principle changes the digest, and so the key.
+  An implementation that pins the key's hash needs a new pin before it accepts operations again.
+  Mentu pins it in an `annotate` signal of kind `governance`. That signal's body SHOULD also carry:
+  - the previous hash;
+  - the revision verb: `promote`, `demote`, `narrow`, `coarsen`, `suspend`, `retract` or `restate`;
+  - the reason.
 
 ---
 

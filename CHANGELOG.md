@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased — v2.4 (draft)
+
+Closes a gap in trust computation. A citation raised the cited signal's
+effective confidence by itself, and reinforcement compounded as "independent"
+signals cited it, without saying what made them independent: ten copies of one
+source, each citing A, raised A ten times. Duplication read as corroboration.
+A status must be derived from the check it names, and a citation names use,
+not support. The ledger format and the hash algorithm are unchanged; every
+v2.3 ledger remains readable. What changes is how effective confidence is
+computed from it.
+
+### Changed
+- **Independent support** ([spec/TRUST.md](spec/TRUST.md) §Effective Confidence): a signal's lineage edges are its `trace.parent` entries and its `cites`, `extends` and `refines` relations, and its lineage roots are the signals without lineage edges that those edges lead back to; an ID that does not resolve is its own root. A citer brings to A only the roots A does not already have, and A's support is the union of what its citers bring. What citations contribute to effective confidence depends only on the number of distinct roots in that support: a citation alone changes nothing, and any number of signals derived from one root count once. This replaces reinforcement. A citation count (`cited_by`) MAY be reported as a measure of use and MUST NOT be folded into confidence. The reference computation (`tools/support_roots.py`) implements it.
+- **Trust events** ([spec/TRUST.md](spec/TRUST.md) §Trust Events): `support_added` replaces `citation_added` and `reinforcement_update`. Events written under v2.3 or earlier may record increases from citation alone; readers recompute effective confidence and do not rewrite them.
+- **Conformance** ([spec/TRUST.md](spec/TRUST.md) §Conformance): an implementation that supports trust MUST treat `trace.parent` and `cites`, `extends` and `refines` relations as lineage edges, count support by distinct lineage roots, and never raise effective confidence from a citation alone.
+- **Summaries:** the confidence tables in the README and [spec/PROTOCOL.md](spec/PROTOCOL.md) §Trust, the trust paragraph of [spec/OKF.md](spec/OKF.md) and the workflow example no longer say that citations raise confidence.
+
+### Repository
+- Tests for the support computation (`tests/test_support_roots.py`): paired histories with equal citation counts and different numbers of independent roots, on which the v2.3 rule, counting citations, and this one disagree.
+
 ## v2.3 — 2026-09-24 (verdicts that state what they checked)
 
 Closes three gaps found by a component audit (2026-09-22): a

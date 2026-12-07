@@ -1,6 +1,6 @@
 # OKF and the x-mentu Profile
 
-**Version**: 0.1
+**Version**: 0.2 (draft; adds `x-mentu.held_by`)
 **Status**: Draft
 **Compatibility**: OKF 0.1 (GoogleCloudPlatform/knowledge-catalog)
 
@@ -90,9 +90,9 @@ its filename.
 
 `trust.level` is a self-asserted confidence from 0.0 to 1.0. `trust.decay` is a half-life in
 days. On ingest these feed the protocol's confidence model: asserted at creation, evolving
-with citations and contradictions, and read at query time as effective confidence times
-temporal decay (see [TRUST.md](./TRUST.md)). Self-asserted trust is a starting value, not a
-verdict; the mechanical model governs.
+with independent support and with contradictions (not with the number of citations), and
+read at query time as effective confidence times temporal decay (see [TRUST.md](./TRUST.md)).
+Self-asserted trust is a starting value, not a verdict; the mechanical model governs.
 
 ### Relations
 
@@ -117,6 +117,31 @@ These edges are what a retrieval pass walks: foundations are pulled in along
 `twin` points at a `.twin.json` sidecar: the machine-readable projection of the document
 (typed frontmatter, parsed sections, content hash). `stage` (1 to 5) records how far a
 document's frontmatter has evolved, from Genesis to Activation. Both are advisory.
+
+### Held by (0.2)
+
+`held_by` says what holds a document's statement, if anything. It matters most for a
+`Constitutional Principle`, because a list of principles that nothing checks is one more record that
+claims more than it knows.
+
+```yaml
+x-mentu:
+  held_by:
+    kind: gate                               # gate | constraint | monitor
+    ref: "desk-protocol@0.2#R8"
+    covers: "desks that run the 0.2 tool"   # optional: the part it covers, when less than all
+```
+
+| `kind` | `ref` names | The statement is held |
+|---|---|---|
+| `gate` | a protocol clause or tool that refuses a violating record | as enforced, where the gate runs |
+| `constraint` | a path in the workspace's Genesis Key, such as `constraints.close.require_evidence` | as enforced where the implementation enforces the key; as observed at most where the key's gates only record |
+| `monitor` | a Monitor Protocol monitor | as observed, while the monitor exists and someone subscribes to it |
+
+- A document without `held_by` is declared only.
+- A reader that shows principles, to a person or an agent, shows the holding it could establish and
+  never more. A holder it cannot resolve counts as declared, with the reason.
+- `held_by` changes no verdict and no permission.
 
 ---
 

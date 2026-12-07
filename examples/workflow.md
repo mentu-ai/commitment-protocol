@@ -173,7 +173,7 @@ mentu approve cmt_e5f6g7h8 --comment "Verified fix works"
 
 Commitment state: `closed`
 
-**What happened to trust**: The evidence signal `mem_m3n4o5p6` was cited by the approval. Its `effective_confidence` increases — being cited is evidence of utility. The original observation `mem_a1b2c3d4` is now two citations deep. Trust propagates up the chain.
+**What happened to trust**: Through the graph, nothing. The commitment and the evidence both cite the observation `mem_a1b2c3d4`, but each derives only from it, so neither brings it a root it does not already have: two citations, no independent support, and its effective confidence is unchanged. The approval names the commitment, not the evidence, so it cites nothing. A citation records use; it raises confidence only through independent support ([TRUST.md](../spec/TRUST.md) §Independent Support). On the sample ledger, `python3 tools/support_roots.py examples/sample-ledger.jsonl mem_a1b2c3d4` reports `cited_by` 2 and `support` 0.
 
 ---
 

@@ -121,10 +121,15 @@ Three values track how trust evolves:
 | Value | Lifecycle |
 |-------|-----------|
 | **Asserted** | Frozen at creation. What the mechanical model computed. |
-| **Effective** | Evolves. Citations increase it. Contradictions decrease it. |
+| **Effective** | Evolves. Independent support increases it; being cited does not. Contradictions decrease it. |
 | **Current** | Read-time only. Effective × temporal decay. Never stored. |
 
 Evidence fades: `2^(−age_days / half_life_days)`. A 90-day-old signal at half-life retains 50% confidence. Fresh evidence always weighs more.
+
+Support is counted in independent sources, not in citations: ten signals that
+only restate a signal add nothing to it, and ten derived from one other source
+add one. [tools/support_roots.py](./tools/support_roots.py) computes a signal's
+support from a ledger.
 
 [Full trust specification →](./spec/TRUST.md)
 

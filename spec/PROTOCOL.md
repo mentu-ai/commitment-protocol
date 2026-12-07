@@ -205,7 +205,7 @@ Three confidence values:
 | Value | When Set | Mutable |
 |-------|----------|---------|
 | `asserted_confidence` | Creation | Never |
-| `effective_confidence` | Recomputed | On citation, contradiction, reinforcement |
+| `effective_confidence` | Recomputed | On independent support, contradiction |
 | `current_confidence` | Read time | Never stored |
 
 Full trust specification in [TRUST.md](./TRUST.md).
