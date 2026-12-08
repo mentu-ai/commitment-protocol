@@ -124,6 +124,15 @@ See [TRUST.md](./TRUST.md) for the trust computation model.
 | `relations[].type` | Yes | string | `cites`, `extends`, `contradicts`, `refines` |
 | `relations[].targetId` | Yes | string | Target signal ID |
 
+**A relation's target under either name (2.5.1).** A reader MUST read a relation's
+target from `targetId` and, when that is absent, from `target`. A new writer
+writes `targetId`. A writer that has written `target` may go on writing it: the
+name is inside the content hash of the rows it wrote, so those rows cannot be
+renamed, and a ledger that mixed both names without saying so would be harder
+to read than one that keeps one. When such a writer changes to `targetId`, it
+SHOULD say so with a `regime` marker (§Regime, profile and governance markers).
+A reader preserves whichever name a row carries.
+
 ### Observation Level
 
 | Field | Required | Type | Description |

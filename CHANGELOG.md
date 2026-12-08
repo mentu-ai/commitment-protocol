@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.5.1 — 2026-12-08 (a relation's target, read under either name)
+
+- **A reader accepts `relations[].target` where `targetId` is absent** ([spec/LEDGER.md](spec/LEDGER.md) §Relations, [spec/TRUST.md](spec/TRUST.md) conformance item 6). The specification has named the field `targetId`; at least one implementation has always written `target`, and that name is inside the content hash of its rows. Until now the reference tool for independent support read only `targetId`, so on such a ledger it found no relation and reported no support. `tools/support_roots.py` now reads either, with `targetId` first.
+- New writers write `targetId`. A writer that has written `target` may keep it, and SHOULD mark a change of name with a `regime` marker.
+- No row of any ledger changes, and no hash.
+
 ## v2.5 — 2026-12-07 (acceptance, independent support, principles)
 
 This release follows v2.3. There is no v2.4.

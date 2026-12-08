@@ -153,6 +153,26 @@ class LineageTests(unittest.TestCase):
             self.assertEqual(support_roots.citers(led, "A"), ["B"])
             self.assertEqual(support_roots.support(led, "A"), {"X"})
 
+    def test_a_relation_named_target_is_read_as_targetId(self):
+        # 2.5.1: some writers have always written `target`; the name is under their rows' hashes.
+        b = signal("B")
+        b["relations"] = [{"type": "cites", "target": "A"}]
+        led = ledger(signal("A"), b)
+        self.assertEqual(support_roots.lineage_edges(b), ["A"])
+        self.assertEqual(support_roots.citers(led, "A"), ["B"])
+        self.assertEqual(support_roots.lineage_edges(b),
+                         support_roots.lineage_edges(signal("B", relations=[("cites", "A")])))
+
+    def test_targetId_is_read_first_when_a_row_carries_both_names(self):
+        b = signal("B")
+        b["relations"] = [{"type": "cites", "targetId": "A", "target": "Z"}]
+        self.assertEqual(support_roots.lineage_edges(b), ["A"])
+
+    def test_an_empty_targetId_falls_back_to_target(self):
+        b = signal("B")
+        b["relations"] = [{"type": "extends", "targetId": "", "target": "A"}]
+        self.assertEqual(support_roots.lineage_edges(b), ["A"])
+
     def test_contradicts_is_not_a_lineage_edge(self):
         led = ledger(signal("A"), signal("X"), signal("C", ["X"], [("contradicts", "A")]))
         self.assertEqual(support_roots.citers(led, "A"), [])

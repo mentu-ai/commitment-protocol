@@ -209,7 +209,7 @@ A conforming implementation that supports trust MUST:
 3. Apply temporal decay at read time, not at write time
 4. Record trust events for every effective confidence change
 5. Propagate trust changes through the citation graph
-6. Treat `trace.parent` entries and `cites`, `extends` and `refines` relations as lineage edges, and nothing else (2.5)
+6. Treat `trace.parent` entries and `cites`, `extends` and `refines` relations as lineage edges, and nothing else (2.5), reading a relation's target from `targetId` or, when that is absent, from `target` (2.5.1)
 7. Count support by distinct lineage roots, so that any number of signals derived from one root count once (2.5)
 8. Never raise effective confidence from a citation alone, and never fold a citation count into it (2.5)
 

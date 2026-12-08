@@ -68,7 +68,10 @@ def lineage_edges(signal):
     relations = signal.get("relations")
     for r in relations if isinstance(relations, list) else []:
         if isinstance(r, dict) and r.get("type") in LINEAGE_RELATIONS:
+            # 2.5.1: `targetId`, or `target` where a writer has always used that name.
             target = r.get("targetId")
+            if not (isinstance(target, str) and target):
+                target = r.get("target")
             if isinstance(target, str) and target:
                 edges.append(target)
     return list(dict.fromkeys(edges))
