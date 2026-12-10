@@ -28,6 +28,7 @@ import datetime
 import importlib.util
 import json
 import pathlib
+import re
 import sys
 
 READER_RULES = "2.5"
@@ -39,13 +40,35 @@ verify_ledger = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(verify_ledger)
 
 
+# The times this reader reads, whatever Python runs it (2.5.2): a date; then, after `T`, `t`
+# or a space, hours, minutes, seconds and a fraction of any length, each optional after the
+# one before it; then `Z` or an offset. `datetime.fromisoformat` alone read more forms on a
+# newer Python than on an older one (a fraction of one digit, for one), so the same ledger
+# replayed to two different states.
+_TIME = re.compile(
+    r"(\d{4}-\d{2}-\d{2})"
+    r"(?:[Tt ](\d{2})(?::(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?)?"
+    r"([Zz]|[+-]\d{2}:\d{2}(?::\d{2})?)?")
+
+
 def parse_time(value):
     """An RFC 3339 UTC time, or None when it cannot be read."""
     if not isinstance(value, str) or not value:
         return None
-    text = value.strip()
-    if text.endswith(("Z", "z")):
-        text = text[:-1] + "+00:00"
+    match = _TIME.fullmatch(value.strip())
+    if not match or not value.strip().isascii():
+        return None
+    date, hour, minute, second, fraction, zone = match.groups()
+    text = date
+    if hour is not None:
+        if int(hour) > 23:
+            return None     # a newer Python reads 24:00:00 as the next day; an older one does not
+        text += "T" + hour + ":" + (minute or "00") + ":" + (second or "00")
+        text += "." + ((fraction or "") + "000000")[:6]      # cut at the microsecond
+    elif zone:
+        return None
+    if zone:
+        text += "+00:00" if zone in ("Z", "z") else zone
     try:
         parsed = datetime.datetime.fromisoformat(text)
     except ValueError:
@@ -129,6 +152,7 @@ class Commitment:
         self.close_id = None
         self.close_line = None
         self.close_refs = []
+        self.close_ref_lines = []   # for each of close_refs, the line of the row that carries it
         self.submitted = None         # payload of the open submission
         self.inadmissible = []
         self.declines = []
@@ -325,7 +349,14 @@ def replay(path, as_of=None):
                 else:
                     submitted = c.submitted or {}
                     c.state, c.closed_by, c.close_id, c.close_line = "closed", actor, row_id, line
-                    c.close_refs = evidence_refs(submitted.get("payload", {})) + evidence_refs(payload)
+                    from_submission = evidence_refs(submitted.get("payload", {}))
+                    from_approval = evidence_refs(payload)
+                    c.close_refs = from_submission + from_approval
+                    # Each reference is resolved against the row that carries it (2.5.2): a
+                    # submission's references name rows before the submission, not before
+                    # the approval that closes on them.
+                    c.close_ref_lines = ([submitted.get("line", line)] * len(from_submission)
+                                         + [line] * len(from_approval))
                     c.outcome = payload.get("outcome")
                     c.established_by = []
                     c.lines.add(line)
@@ -336,7 +367,7 @@ def replay(path, as_of=None):
                 else:
                     c.state = "claimed" if c.holder else "open"
                     c.outcome = c.closed_by = c.close_id = c.close_line = c.submitted = None
-                    c.close_refs, c.established_by = [], []
+                    c.close_refs, c.close_ref_lines, c.established_by = [], [], []
                     c.lines.add(line)
 
             elif op == "close":
@@ -347,6 +378,7 @@ def replay(path, as_of=None):
                 else:
                     c.state, c.closed_by, c.close_id, c.close_line = "closed", actor, row_id, line
                     c.close_refs = evidence_refs(payload)
+                    c.close_ref_lines = [line] * len(c.close_refs)
                     outcome = payload.get("outcome")
                     if outcome is None and payload.get("duplicate_of"):
                         outcome = "duplicate"
@@ -373,8 +405,10 @@ def replay(path, as_of=None):
         refs = c.close_refs if c.state == "closed" else []
         if c.state == "closed":
             typed = [r for r in refs if r.get("ns") != "untyped"]
+            carried_at = dict(zip(map(id, refs), c.close_ref_lines))
             unresolved_ledger = [r for r in typed if r.get("ns") == "ledger"
-                                 and not (r.get("id") in seen_ids and seen_ids[r["id"]] < c.close_line)]
+                                 and not (r.get("id") in seen_ids
+                                          and seen_ids[r["id"]] < carried_at.get(id(r), c.close_line))]
             if any(r.get("ns") == "untyped" for r in refs):
                 gaps.append("untyped_refs")
             if unresolved_ledger or any(r.get("ns") != "ledger" for r in typed):

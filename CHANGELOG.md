@@ -1,5 +1,34 @@
 # Changelog
 
+## v2.5.2 — 2026-12-10 (the reference tools follow the text in four places; six passages say what the rules already were)
+
+Found by reviews after the release. No row of any ledger changes, and no hash. The text of the reader rules does not change, and their version stays `2.5`. Two of the tool corrections change what the reference replay computes from some ledgers; they are named below.
+
+Four faults of the reference tools:
+
+- **A submission's references** ([spec/LEDGER.md](spec/LEDGER.md) §Evidence references; [spec/PROTOCOL.md](spec/PROTOCOL.md) §Replay). When an approval closed a commitment on a submission's evidence, `tools/replay_state.py` resolved the submission's `ledger` references against the approval's place in the ledger. A submission that cited itself, or a row written between it and the approval, resolved, and the closure read as `cited` or `verified`. Each reference is now resolved against the row that carries it. **This changes the replay's output for such a ledger:** the closure reads `unknown` and carries `unresolved_refs`. An implementation that had copied the tool computes a different state once it follows the text, and says so with a `regime` marker, as for any change of its reader.
+- **A time, whatever Python reads it.** `tools/replay_state.py` read a time with `datetime.fromisoformat`, which reads more forms on a newer Python than on an older one. A takeover whose time carried a fraction of one digit was admitted under one and refused under the other. The tool now reads one set of forms on every Python 3: a date; then hours, minutes, seconds and a fraction of any length, cut at the microsecond; then `Z` or an offset. **This changes the output** for a ledger with a time in a form only one of the two read. A writer keeps to whole seconds or three digits of a fraction, which every reader dates the same.
+- **An unhashed marker after the lane was closed** ([spec/LEDGER.md](spec/LEDGER.md) §Regime, profile and governance markers). `tools/verify_ledger.py` moved the cutover to a later `lane_cutover` or lane-closing `regime` row before it classified that row, so a marker with no hash, written after the lane was closed, counted as a row before the cutover and the ledger verified. A marker is now read against the lane as it stood before it. `tools/replay_state.py` already refused such a row.
+- **A line that is JSON and not an object** (`[]`, a number) stopped `tools/verify_ledger.py` with an error. It is now skipped, as a line that is not JSON is.
+
+Six passages now say what [spec/PROTOCOL.md](spec/PROTOCOL.md) §Replay and the reference tools already did:
+
+- Progress renews a lease only while the commitment is `claimed` (LEDGER.md §Claims with a generation and a lease and §Progress, and the README's table, said it without that condition).
+- The holder's own release is admitted whatever its disposition; the condition on `expired` binds an actor that is not the holder (LEDGER.md §Releases with a disposition).
+- The rule against a nested key named `hash` or `prevHash` binds rows written under 2.5; an earlier row that holds one stays valid and is not rewritten (LEDGER.md §Signal Schema).
+- An annotation about the ledger itself, or about no row of it, may omit `payload.target` (LEDGER.md §Signal Schema). The example ledger was already written that way.
+- "Fails closed" binds a writer and a reader that enforces the key; a reader without the key, such as the reference replay, reports the ledger as governed on the marker's word (LEDGER.md §Regime, profile and governance markers).
+- Actors and identifiers are compared by code point (PROTOCOL.md §Replay). Both tools did; the text did not say it.
+
+LEDGER.md named the verifier and the sample ledger under a `protocol/` folder this repository does not have; the two paths are corrected.
+
+Known differences between the text and the reference tools, left for a later release:
+
+- A closure's gaps do not yet include the integrity of the rows its evidence references name (an unhashed or detached evidence row adds no gap to the closure that cites it), although reader rule 5 says every answer that rests on an unhashed row carries `unhashed_rows`. On a ledger whose earlier rows have no hash this would mark most closures, so it comes with its own notice and not inside an erratum.
+- `legacy_lease_until` gives a lease to the holdings that stand at the marker. A commitment that was closed at the marker and is reopened after it returns to a holder whose claim still has no lease.
+- A row of kind `lane_cutover` written under an operation other than `annotate` closes the lane for `tools/verify_ledger.py` and not for `tools/replay_state.py`.
+- No test exercises conformance item 19 from the writer's side (a writer that changes its reader rules and omits the marker).
+
 ## v2.5.1 — 2026-12-08 (a relation's target, read under either name)
 
 - **A reader accepts `relations[].target` where `targetId` is absent** ([spec/LEDGER.md](spec/LEDGER.md) §Relations, [spec/TRUST.md](spec/TRUST.md) conformance item 6). The specification has named the field `targetId`; at least one implementation has always written `target`, and that name is inside the content hash of its rows. Until now the reference tool for independent support read only `targetId`, so on such a ledger it found no relation and reported no support. `tools/support_roots.py` now reads either, with `targetId` first.

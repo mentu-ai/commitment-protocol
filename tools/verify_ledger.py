@@ -107,9 +107,16 @@ def verify(path, profile="v2.2"):
                 s = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(s, dict):
+                continue    # JSON that is not an object is no row (2.5.2: a line `[]` stopped the verifier)
             total += 1
             has_hash = bool(s.get("hash"))
             kind = _kind(s)
+            # Whether the lane was closed before this row. A marker closes the lane for the
+            # rows after it, so a marker row itself is read against the lane as it stood: an
+            # unhashed marker after an earlier one is a row without a hash after the cutover
+            # (2.5.2; before, it moved the cutover to itself and counted as before it).
+            lane_was_closed = cutover_line is not None
 
             if kind == "lane_cutover":
                 cutover_line = lineno
@@ -125,7 +132,7 @@ def verify(path, profile="v2.2"):
 
             if not has_hash:
                 unhashed += 1
-                if cutover_line is not None and lineno > cutover_line:
+                if lane_was_closed:
                     unhashed_post_cutover += 1
                 else:
                     unhashed_pre_cutover += 1

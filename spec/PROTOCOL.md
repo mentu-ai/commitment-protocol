@@ -370,6 +370,13 @@ A claim written before leases existed has no lease. Under a `regime` marker that
 states `legacy_lease_until`, such a claim written before the marker reads as
 leased until that time.
 
+Two clarifications (2.5.2). Actors and identifiers are compared by code point:
+two spellings that only render alike (a letter with an accent as one code
+point, or as a letter and a combining accent) are two values. And a `ledger`
+evidence reference is resolved against the row that carries it: when an
+approval closes on a submission's evidence, the submission's references name
+rows before the submission, not rows before the approval.
+
 **Output.** For each commitment, replay returns:
 
 ```json

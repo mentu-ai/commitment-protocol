@@ -60,7 +60,7 @@ Each line is a complete JSON object representing one EpistemicSignal.
 | `payload.summary` | No | string | Summary text for `submit`. |
 | `payload.reason` | No | string | Reason for `release`, `reopen`. |
 | `payload.comment` | No | string | Comment for `approve`. |
-| `payload.target` | Conditional | string | Target signal ID. Required for `annotate`. |
+| `payload.target` | Conditional | string | Target signal ID. Required for an `annotate` that is about one row. An annotation about the ledger itself, or about no row of it (`session_anchor`, `lane_cutover`, `regime`, `profile`, `governance`, `call_lane`, `fork`, `op_refused`), may omit it (2.5.2). |
 | `payload.tags` | No | string[] | Labels for filtering. |
 | `payload.refs` | No | string[] | Related signal IDs. |
 | `payload.meta` | No | object | Arbitrary metadata. |
@@ -88,6 +88,10 @@ than the two envelope fields. Implementations that verify a row from its raw
 bytes blank every string value under those two names, so a nested key with
 either name would make them reject a sound ledger. A content digest inside a
 payload is written under `digest`.
+
+This binds rows written under 2.5 (2.5.2). A row written before 2.5 that holds
+such a key, for example inside `payload.meta`, stays valid as it is and is not
+rewritten: renaming the key would change the row's content hash.
 
 ### Semantic Context
 
@@ -503,7 +507,8 @@ The end of a lease does not change the commitment's state. The commitment stays
 `claimed`, with a holder whose lease has ended, until a row changes it. A reader
 reports the lease; it does not write on the holder's behalf.
 
-The holder renews a lease with another `claim`, or with a `progress` annotation.
+The holder renews a lease with another `claim`, or, while the commitment is
+`claimed`, with a `progress` annotation.
 
 ### Progress
 
@@ -521,8 +526,10 @@ closing anything.
 }
 ```
 
-Written by the holder with a `lease_until`, it renews the lease. Written by
-anyone else, it is a note and renews nothing.
+Written by the holder with a `lease_until` while the commitment is `claimed`,
+it renews the lease. Written by anyone else, or while the commitment is in
+review, it is a note and renews nothing ([PROTOCOL.md](./PROTOCOL.md) §Replay;
+stated here in 2.5.2). A holder renews a holding in review with a `claim`.
 
 ### Releases with a disposition
 
@@ -545,6 +552,11 @@ anyone else, it is a note and renews nothing.
 | `expired` | The holder's lease ended and nobody took the work over | any actor, once the holder's lease had ended at the row's `ts` |
 
 A release without a disposition reads as disposition unknown.
+
+The holder's own release is admitted whatever disposition it states
+([PROTOCOL.md](./PROTOCOL.md) §Replay). The condition on `expired` binds an
+actor that is not the holder: such a release is admitted only once the
+holder's lease had ended at the row's `ts` (2.5.2).
 
 ### Closures with an outcome
 
@@ -666,8 +678,8 @@ def compute_hash(signal):
 > as `\/`**, matching the engine's Swift `JSONEncoder`. A `compute_hash` that
 > strips the keys or omits the slash escaping will fail to reproduce
 > engine-written hashes even though it produces a valid-looking digest. The
-> reference verifier (`protocol/tools/verify_ledger.py`) and the worked example
-> (`protocol/examples/sample-ledger.jsonl`) are both computed with this
+> reference verifier (`tools/verify_ledger.py`) and the worked example
+> (`examples/sample-ledger.jsonl`) are both computed with this
 > algorithm; run the verifier against a real `.mentu/ledger.jsonl` to confirm.
 
 The `prevHash` field is the `hash` of the ledger head the signal was appended after. With one writer that is the line above it; with several, see §Chain integrity. For the first signal (genesis), `prevHash` is:
@@ -733,7 +745,7 @@ A conforming verifier fails a ledger on any content-hash mismatch, any break
 (missing ancestor after the genesis anchor), or any unhashed row after a
 `lane_cutover`. Forks, the genesis/import anchor, and pre-cutover unhashed rows
 are reported but never fatal under the default profile. The reference
-implementation is `protocol/tools/verify_ledger.py`; run it against a real
+implementation is `tools/verify_ledger.py`; run it against a real
 `.mentu/ledger.jsonl`, always with an explicit path.
 
 #### Verdict and coverage (v2.3)
@@ -812,6 +824,11 @@ object named after the kind.
   with a regime marker SHOULD also write a `lane_cutover` row directly after it,
   so that verifiers of earlier versions apply the same boundary.
 
+  A marker closes the lane for the rows after it, and is itself read against
+  the lane as it stood before it. A marker row with no `hash`, written after
+  the lane was closed, is a row without a hash after the cutover: it does not
+  move the cutover to itself (2.5.2).
+
 - **`profile`** (`payload.kind: "profile"`, `payload.profile: {name, version}`)
   declares that the ledger follows a named profile from this row on. A profile
   may turn a SHOULD of this specification into a MUST, for example by refusing a
@@ -832,6 +849,11 @@ object named after the kind.
 
   A ledger that declared governance and cannot read the key fails closed. A
   ledger that never declared it is ungoverned, and a reader says so.
+
+  Failing closed binds a writer, and a reader that enforces the key. A reader
+  that does not hold the key reports the ledger as governed on the marker's
+  word and checks nothing against the key; the reference replay is such a
+  reader (2.5.2).
 
 - **`op_refused`** (`payload.kind: "op_refused"`, `payload.refused: {code,
   payload_digest}`) records that a writer refused an operation, with the error

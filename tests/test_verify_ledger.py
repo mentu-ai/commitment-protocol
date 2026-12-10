@@ -59,6 +59,38 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(self.verify(rows)["coverage"]["fork_rows"], 1)
         self.assertEqual(self.verify(rows, "strict")["verdict"], "failed")
 
+    def test_an_unhashed_marker_after_the_lane_was_closed_is_a_row_after_the_cutover(self):
+        # 2.5.2: a later marker with no hash does not move the cutover to itself.
+        rows = chain(2)
+        closing = {"id": "ann_close", "op": "annotate", "ts": "2026-09-24T00:00:05Z", "actor": "human:test",
+                   "workspace": "test", "hash": "", "prevHash": rows[-1]["hash"],
+                   "payload": {"body": "closed", "kind": "regime", "regime": {"closes_unhashed_lane": True}}}
+        closing["hash"] = verify_ledger.content_hash(closing)
+        for kind, extra in (("lane_cutover", {}), ("regime", {"regime": {"closes_unhashed_lane": True}})):
+            payload = {"body": "again", "kind": kind}
+            payload.update(extra)
+            late = {"id": "ann_late", "op": "annotate", "ts": "2026-09-24T00:00:06Z", "actor": "human:test",
+                    "workspace": "test", "payload": payload}
+            result = self.verify(rows + [closing, late])
+            self.assertEqual(result["unhashed_post_cutover"], 1, kind)
+            self.assertNotEqual(result["verdict"], "verified", kind)
+
+    def test_the_first_marker_without_a_hash_is_a_row_before_the_cutover(self):
+        first = {"id": "ann_first", "op": "annotate", "ts": "2026-09-24T00:00:00Z", "actor": "human:test",
+                 "workspace": "test", "payload": {"body": "closed", "kind": "lane_cutover"}}
+        result = self.verify([first] + chain(2))
+        self.assertEqual((result["unhashed_pre_cutover"], result["unhashed_post_cutover"]), (1, 0))
+        self.assertEqual(result["verdict"], "verified")
+
+    def test_a_line_that_is_json_and_no_object_is_skipped(self):
+        rows = chain(2)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "ledger.jsonl"
+            path.write_text(json.dumps(rows[0], sort_keys=True) + "\n[]\n7\n\"text\"\n" + json.dumps(rows[1], sort_keys=True) + "\n")
+            result = verify_ledger.verify(str(path), "v2.2")
+        self.assertEqual(result["verdict"], "verified")
+        self.assertEqual(result["coverage"]["canonical_rows"], 2)
+
     def test_changed_content_fails(self):
         rows = chain()
         rows[1] = copy.deepcopy(rows[1])

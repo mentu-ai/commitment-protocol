@@ -122,7 +122,7 @@ optional, and an absent field means "not stated".
 |-------|--------------|
 | `evidence_refs` | Evidence by namespace: a row of this ledger, a commit, a URL, an observation of the [Monitor Protocol](https://github.com/mentu-ai/monitor-protocol) |
 | `claim.generation`, `lease_until`, `takes_over` | Which holding this is, when it ends, and which ended holding it takes over |
-| `annotate` of kind `progress` | What changed and what is next; from the holder it renews the lease |
+| `annotate` of kind `progress` | What changed and what is next; from the holder of a claimed commitment it renews the lease |
 | `release.disposition` | `relinquished`, `blocked`, `refused`, `expired` or `interrupted` |
 | `close.outcome` | `fulfilled`, `not_fulfilled`, `withdrawn`, `superseded` or `duplicate` |
 | `commit.work_ref`, `criteria`, `plan` | What the work is, what "done" meant, and which observation would settle it |

@@ -287,6 +287,76 @@ class ClosureTests(unittest.TestCase):
         self.assertEqual((by[cmt]["state"], by[cmt]["holder"]), ("claimed", "agent:a"))
 
 
+class SubmissionReferenceTests(unittest.TestCase):
+    """2.5.2: a reference is resolved against the row that carries it."""
+
+    def _submitted(self, refs_of):
+        book = Book()
+        mem, cmt = opened(book)
+        claim(book, cmt, "human:bob", "2026-12-07T18:10:00Z")
+        submit_id = "op_submit01"
+        book.add("submit", "human:bob", "2026-12-07T18:20:00Z",
+                 {"body": "done", "kind": "submission", "commitment": cmt,
+                  "evidence_refs": refs_of(mem, submit_id)}, row_id=submit_id)
+        between = book.add("capture", "human:bob", "2026-12-07T18:25:00Z", {"body": "later", "kind": "evidence"},
+                           row_id="mem_between")
+        approve = book.add("approve", "human:ana", "2026-12-07T18:30:00Z",
+                           {"body": "ok", "kind": "approval", "commitment": cmt})
+        book.add("annotate", "human:eva", "2026-12-07T18:40:00Z",
+                 {"body": "checked", "kind": "outcome", "target": cmt, "value": "established", "checked": "content"})
+        _, by_id = run(book)
+        return by_id[cmt]
+
+    def test_a_submission_that_cites_an_earlier_row_is_verified(self):
+        c = self._submitted(lambda mem, me: [{"ns": "ledger", "id": mem}])
+        self.assertEqual((c["state"], c["attainment"]), ("closed", "verified"))
+        self.assertNotIn("unresolved_refs", c["gaps"])
+
+    def test_a_submission_that_cites_itself_establishes_nothing(self):
+        c = self._submitted(lambda mem, me: [{"ns": "ledger", "id": me}])
+        self.assertEqual((c["state"], c["attainment"]), ("closed", "unknown"))
+        self.assertIn("unresolved_refs", c["gaps"])
+
+    def test_a_submission_that_cites_a_row_written_after_it_establishes_nothing(self):
+        c = self._submitted(lambda mem, me: [{"ns": "ledger", "id": "mem_between"}])
+        self.assertEqual(c["attainment"], "unknown")
+        self.assertIn("unresolved_refs", c["gaps"])
+
+
+class TimeTests(unittest.TestCase):
+    """2.5.2: one set of readable times on every Python 3."""
+
+    def test_the_forms_that_are_read(self):
+        utc = datetime.timezone.utc
+        for text, expected in [
+            ("2026-12-09T12:00:00Z", datetime.datetime(2026, 12, 9, 12, 0, 0, tzinfo=utc)),
+            ("2026-12-09t12:00:00z", datetime.datetime(2026, 12, 9, 12, 0, 0, tzinfo=utc)),
+            ("2026-12-09T12:00:00.5Z", datetime.datetime(2026, 12, 9, 12, 0, 0, 500000, tzinfo=utc)),
+            ("2026-12-09T12:00:00.123Z", datetime.datetime(2026, 12, 9, 12, 0, 0, 123000, tzinfo=utc)),
+            ("2026-12-09T12:00:00.1234567Z", datetime.datetime(2026, 12, 9, 12, 0, 0, 123456, tzinfo=utc)),
+            ("2026-12-09T06:00:00-06:00", datetime.datetime(2026, 12, 9, 12, 0, 0, tzinfo=utc)),
+            ("2026-12-09T12:00Z", datetime.datetime(2026, 12, 9, 12, 0, 0, tzinfo=utc)),
+            ("2026-12-09 12:00:00", datetime.datetime(2026, 12, 9, 12, 0, 0, tzinfo=utc)),
+            ("2026-12-09", datetime.datetime(2026, 12, 9, 0, 0, 0, tzinfo=utc)),
+        ]:
+            self.assertEqual(replay_state.parse_time(text), expected, text)
+
+    def test_the_forms_that_are_not(self):
+        for text in ["", "tomorrow", "2026-02-30T00:00:00Z", "2026-12-09T24:00:00Z", "2026-12-09T12:00:60Z",
+                     "20261209T120000Z", "2026-W50-3", "2026-12-09T12:00:00,5Z", "2026-12-09T12:00:00+0000",
+                     "2026-12-09T12:00:00Z junk", "2026-12-09Z", "12026-01-01T00:00:00Z",
+                     "\uff12\uff10\uff12\uff16-12-09T12:00:00Z", 20261209, None]:
+            self.assertIsNone(replay_state.parse_time(text), text)
+
+    def test_a_takeover_dated_with_a_short_fraction_is_one_state(self):
+        book = Book()
+        _, cmt = opened(book)
+        first = claim(book, cmt, "agent:a", "2026-12-07T18:10:00Z", generation=1, lease_until="2026-12-07T18:30:00Z")
+        claim(book, cmt, "agent:b", "2026-12-07T18:30:00.5Z", generation=2, takes_over=first)
+        _, by_id = run(book)
+        self.assertEqual((by_id[cmt]["holder"], by_id[cmt]["generation"]), ("agent:b", 2))
+
+
 class LedgerLevelTests(unittest.TestCase):
     def test_rows_without_a_hash_are_read_and_the_gap_is_said(self):
         book = Book()
