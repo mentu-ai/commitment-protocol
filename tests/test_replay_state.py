@@ -324,7 +324,7 @@ class SubmissionReferenceTests(unittest.TestCase):
 
 
 class TimeTests(unittest.TestCase):
-    """2.5.2: one set of readable times on every Python 3."""
+    """2.5.2 and 2.5.3: one set of readable times on every Python 3."""
 
     def test_the_forms_that_are_read(self):
         utc = datetime.timezone.utc
@@ -338,15 +338,43 @@ class TimeTests(unittest.TestCase):
             ("2026-12-09T12:00Z", datetime.datetime(2026, 12, 9, 12, 0, 0, tzinfo=utc)),
             ("2026-12-09 12:00:00", datetime.datetime(2026, 12, 9, 12, 0, 0, tzinfo=utc)),
             ("2026-12-09", datetime.datetime(2026, 12, 9, 0, 0, 0, tzinfo=utc)),
+            # Forms the reader of 2.5.1 read on every Python, kept so that no ledger reads differently (2.5.3).
+            ("2026-12-09T12:00:00+00:00:00.000000", datetime.datetime(2026, 12, 9, 12, 0, 0, tzinfo=utc)),
+            ("2026-12-09T12:00:00+01:00:30", datetime.datetime(2026, 12, 9, 10, 59, 30, tzinfo=utc)),
+            ("2026-12-09_12:00:00Z", datetime.datetime(2026, 12, 9, 12, 0, 0, tzinfo=utc)),
+            ("2026-12-09 12:00:00 Z", datetime.datetime(2026, 12, 9, 12, 0, 0, tzinfo=utc)),
+            ("2026-12-09T12Z", datetime.datetime(2026, 12, 9, 12, 0, 0, tzinfo=utc)),
+            ("2026-12-09Z", datetime.datetime(2026, 12, 9, 0, 0, 0, tzinfo=utc)),
+            ("2026-12-09T12:00:00-23:59", datetime.datetime(2026, 12, 10, 11, 59, 0, tzinfo=utc)),
         ]:
             self.assertEqual(replay_state.parse_time(text), expected, text)
 
     def test_the_forms_that_are_not(self):
         for text in ["", "tomorrow", "2026-02-30T00:00:00Z", "2026-12-09T24:00:00Z", "2026-12-09T12:00:60Z",
                      "20261209T120000Z", "2026-W50-3", "2026-12-09T12:00:00,5Z", "2026-12-09T12:00:00+0000",
-                     "2026-12-09T12:00:00Z junk", "2026-12-09Z", "12026-01-01T00:00:00Z",
+                     "2026-12-09T12:00:00Z junk", "12026-01-01T00:00:00Z", "0000-01-01T00:00:00Z",
+                     # Read by some versions of Python and not by others before 2.5.3: read by none now.
+                     "2026-12-09T12:00:00+00:60", "2026-12-09T12:00:00+00:00:60", "2026-12-09T12:00:00+24:00",
+                     "2026-12-09T12:00:00.5 Z", "2026-12-09T12:00:00+00",
                      "\uff12\uff10\uff12\uff16-12-09T12:00:00Z", 20261209, None]:
             self.assertIsNone(replay_state.parse_time(text), text)
+
+    def test_the_reader_leaves_nothing_to_the_interpreter(self):
+        # 2.5.3: the moment is built from checked numbers. `fromisoformat` reads different forms
+        # on different versions of Python, so the reader does not call it.
+        source = (ROOT / "tools" / "replay_state.py").read_text()
+        body = source[source.index("def parse_time"):source.index("def format_time")]
+        self.assertNotIn("fromisoformat(", body)
+
+    def test_a_lease_with_an_offset_of_sixty_minutes_is_no_lease_on_any_python(self):
+        # 2.5.2 left this to the interpreter: a lease to 13:00Z under most, no lease under the newest.
+        book = Book()
+        _, cmt = opened(book)
+        first = claim(book, cmt, "agent:a", "2026-12-07T18:10:00Z", generation=1, lease_until="2026-12-07T18:30:00+00:60")
+        claim(book, cmt, "agent:b", "2026-12-07T18:20:00Z", generation=2, takes_over=first)
+        _, by_id = run(book)
+        self.assertIsNone(by_id[cmt]["lease_until"])
+        self.assertEqual(by_id[cmt]["holder"], "agent:a")
 
     def test_a_takeover_dated_with_a_short_fraction_is_one_state(self):
         book = Book()

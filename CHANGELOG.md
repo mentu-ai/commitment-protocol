@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.5.3 — 2026-12-10 (the reference replay reads a time the same on every Python; 2.5.2 said it did, and it did not)
+
+Found by a review after 2.5.2. No row of any ledger changes, and no hash. The reader rules stay `2.5`.
+
+- **What 2.5.2 got wrong.** It said `tools/replay_state.py` now read one set of time forms on every Python 3. It still handed the offset to `datetime.fromisoformat`: a lease written with an offset of sixty minutes (`+00:60`) was a lease under Python 3.9 to 3.14 and no lease under 3.15, so a takeover was refused by one and admitted by the other. It also stopped reading three forms that the reader of 2.5.1 read on every version, without saying so: an offset with seconds and a fraction (`+00:00:00.000000`), a separator other than `T` or a space, and one character between the clock and the offset (`12:00:00 +00:00`).
+- **What the tool does now.** It checks every field itself and builds the moment from numbers; nothing is left to `fromisoformat`. It reads a date; then nothing, or one character and `HH[:MM[:SS[.fraction]]]`, the fraction cut at the microsecond; then nothing, `Z`, or an offset `+HH:MM[:SS[.ffffff]]`. It does not read the forms only some versions read: no hyphens (`20261209T120000Z`), a week date, a comma before the fraction, `24:00:00`, an offset without a colon, a minute or a second of 60 in an offset.
+- **How it was checked.** 65,827 generated strings were read by the reader of 2.5.1 and by this one under Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14 and 3.15. This reader gives one answer per string on all seven. On the 52,017 strings the reader of 2.5.1 read alike on all seven, it gives the same answer. Of the 13,810 that the reader of 2.5.1 read differently under different versions, it reads 2,194 and refuses the rest.
+- **For a writer** nothing changes: write RFC 3339 with whole seconds or three digits of a fraction (`2026-12-09T12:00:00Z`), which every reader dates the same.
+
+This changes the replay's output only for a ledger with a time in a form that two versions of Python read differently before.
+
 ## v2.5.2 — 2026-12-10 (the reference tools follow the text in four places; six passages say what the rules already were)
 
 Found by reviews after the release. No row of any ledger changes, and no hash. The text of the reader rules does not change, and their version stays `2.5`. Two of the tool corrections change what the reference replay computes from some ledgers; they are named below.

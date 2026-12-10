@@ -40,42 +40,67 @@ verify_ledger = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(verify_ledger)
 
 
-# The times this reader reads, whatever Python runs it (2.5.2): a date; then, after `T`, `t`
-# or a space, hours, minutes, seconds and a fraction of any length, each optional after the
-# one before it; then `Z` or an offset. `datetime.fromisoformat` alone read more forms on a
-# newer Python than on an older one (a fraction of one digit, for one), so the same ledger
-# replayed to two different states.
-_TIME = re.compile(
-    r"(\d{4}-\d{2}-\d{2})"
-    r"(?:[Tt ](\d{2})(?::(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?)?"
-    r"([Zz]|[+-]\d{2}:\d{2}(?::\d{2})?)?")
+# The times this reader reads, whatever Python runs it (2.5.3). Every field is checked
+# here and the moment is built from numbers: nothing is left to `datetime.fromisoformat`,
+# which reads more forms on some versions of Python than on others (a fraction of one
+# digit, an hour of 24, an offset of 60 minutes), so that the same ledger replayed to two
+# states. The forms are the ones that function read on every Python 3 from 3.9 on, and a
+# fraction of any length:
+#   YYYY-MM-DD, then nothing, or one character of any kind and HH[:MM[:SS[.fraction]]],
+#   then nothing, `Z`, or an offset +HH:MM[:SS[.ffffff]] (or with `-`).
+# A writer writes RFC 3339 (`2026-12-09T12:00:00Z`); the looser forms are read because they
+# were read before.
+_DATE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})")
+_CLOCK = re.compile(r"([0-9]{2})(?::([0-9]{2})(?::([0-9]{2})(?:\.([0-9]+))?)?)?")
+_OFFSET = re.compile(r"([+-])([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{6}))?)?")
 
 
 def parse_time(value):
     """An RFC 3339 UTC time, or None when it cannot be read."""
     if not isinstance(value, str) or not value:
         return None
-    match = _TIME.fullmatch(value.strip())
-    if not match or not value.strip().isascii():
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    date = _DATE.match(text)
+    if not date:
         return None
-    date, hour, minute, second, fraction, zone = match.groups()
-    text = date
-    if hour is not None:
-        if int(hour) > 23:
-            return None     # a newer Python reads 24:00:00 as the next day; an older one does not
-        text += "T" + hour + ":" + (minute or "00") + ":" + (second or "00")
-        text += "." + ((fraction or "") + "000000")[:6]      # cut at the microsecond
-    elif zone:
+    year, month, day = (int(part) for part in date.groups())
+    hour = minute = second = micro = 0
+    zone = datetime.timezone.utc
+    rest = text[10:]
+    if rest:
+        rest = rest[1:]     # one character stands between the date and the time
+        signs = [at for at in (rest.find("+"), rest.find("-")) if at >= 0]
+        cut = min(signs) if signs else len(rest)
+        clock = _CLOCK.fullmatch(rest[:cut])
+        if not clock and 0 < cut < len(rest):
+            # `fromisoformat` let one character of any kind stand between the clock and an
+            # offset (`12:00:00 +00:00`) on every version; it is read here too, so that no
+            # ledger read alike everywhere before is read differently now.
+            clock = _CLOCK.fullmatch(rest[:cut - 1])
+            if clock and clock.group(4):
+                return None     # it never let that pass after a fraction
+        if not clock:
+            return None
+        hour, minute, second = (int(part or 0) for part in clock.groups()[:3])
+        micro = int(((clock.group(4) or "") + "000000")[:6])     # cut at the microsecond
+        if cut < len(rest):
+            offset = _OFFSET.fullmatch(rest[cut:])
+            if not offset:
+                return None
+            sign, hours, minutes, seconds, fraction = offset.groups()
+            hours, minutes, seconds, fraction = int(hours), int(minutes), int(seconds or 0), int(fraction or 0)
+            if hours > 23 or minutes > 59 or seconds > 59:
+                return None
+            delta = datetime.timedelta(hours=hours, minutes=minutes, seconds=seconds, microseconds=fraction)
+            zone = datetime.timezone(-delta if sign == "-" else delta)
+    if hour > 23 or minute > 59 or second > 59:
         return None
-    if zone:
-        text += "+00:00" if zone in ("Z", "z") else zone
     try:
-        parsed = datetime.datetime.fromisoformat(text)
+        return datetime.datetime(year, month, day, hour, minute, second, micro, tzinfo=zone)
     except ValueError:
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
-    return parsed
 
 
 def format_time(moment):
