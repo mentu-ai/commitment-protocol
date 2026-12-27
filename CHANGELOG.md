@@ -2,7 +2,7 @@
 
 ## v2.5.4 — 2026-12-27 (one rule for which line of the file is a row, and the reference tools read by it)
 
-Found by comparing the reference tools with another implementation on 45,000 generated ledgers. No row of any ledger changes, and no hash. The reader rules stay `2.5`.
+Found by comparing the reference tools with another implementation on 45,000 generated ledgers. No ledger is rewritten, and no hash changes. The reader rules stay `2.5`.
 
 - **What was missing.** The specification said "each line is a complete JSON object" and not which JSON. Every reader took what its JSON library took, and the libraries differ: on a name written twice in one object, on `NaN` and `1e999`, on half of a surrogate pair, on depth. So two conforming readers could take different lines for rows, and compute different states and different verdicts from one file. The reference tools differed from each other, and from themselves under another version of Python, and some lines stopped them with a traceback.
 - **The rule** ([spec/LEDGER.md](spec/LEDGER.md) §Which line is a row). A line is a row when it holds one JSON object that every reader reads the same: valid UTF-8 and no byte order mark, no name twice in one object, no surrogate without its pair, every number finite as a double, at most 512 levels. A line ends at a line feed only. Any other line that is not blank is no row: it changes nothing, nothing can name it, and a reader says how many there are. A field whose value is of another type than the tables give it reads as absent.
@@ -10,20 +10,21 @@ Found by comparing the reference tools with another implementation on 45,000 gen
 - **The tools.** All three read a ledger through one function (`read_row` in `tools/verify_ledger.py`), under every Python 3 from 3.9 on.
 - **Test vectors.** [tests/row_vectors.json](tests/row_vectors.json) holds lines of each kind with the answer, and for each row its hash, for any implementation to run against.
 
-**What reads differently.** Only a ledger that holds one of the following. For a writer that uses an ordinary JSON encoder nothing changes.
+**What reads differently.** Only a ledger that holds one of the following. Nothing changes for a writer that writes JSON with each name once in an object and each field of the type its table gives. (Python's `json.dumps` writes `NaN`, which is not JSON, unless it is told `allow_nan=False`.)
 
 - A line that one of the tools of 2.5.3 took for a row and that is no row now: with a byte that is not UTF-8; with a name twice in one object; with a surrogate without its pair; with `NaN`, `Infinity` or a number no double holds; nested deeper than 512 levels; or with white space around it that JSON does not know (a form feed, a no-break space). A later row whose `prevHash` names such a line now has a missing ancestor.
 - A lone carriage return. It ended a line before and does not now, so the line numbers after it change too, and two rows that only it separates are one line that is no row.
 - A line that is no row, after the unhashed lane was closed. The verifier passed over it; it is now a chain violation, as a row without a hash is there. Before that point it is counted and is not fatal. The verifier reports `unreadable_lines`, `unreadable_post_cutover` and `first_unreadable_line`.
 - A field of another type: a `hash` that is a number or `true` is no hash; `closes_unhashed_lane` closes the lane on `true` alone (it did on `1` and on `"no"`); a `generation` of `true` is no number; an empty ID names nothing.
 - A row of kind `lane_cutover`, `regime` or `session_anchor` written under an operation other than `annotate`. It is no marker, for the verifier as for the replay. This settles a difference that 2.5.2 left open.
+- A `close` whose `evidence_refs` holds no reference (`[false]`, or an object without an `id`) and that carries no other evidence. It closed the commitment; it is now not admitted (`E_MISSING_FIELD`), as a close without evidence is.
 - An `outcome` record that names no actor. It verified a closure, because its missing actor was not the actor that closed; it now verifies nothing ([spec/PROTOCOL.md](spec/PROTOCOL.md) §Replay).
 
-An implementation whose ledger holds one of these computes a different state or verdict once it follows the text, and says so with a `regime` marker, as for any change of its reader.
+Some ledgers that `tools/verify_ledger.py` of 2.5.3 verified fail now, and [CONTRIBUTING.md](CONTRIBUTING.md) calls a change of that kind breaking. This is published as a correction all the same: each of those ledgers holds something that the text of 2.5.3 did not say how to read, or that its tools read against the text, so its verdict already depended on the reader. An implementation whose ledger holds one of these computes a different state or verdict once it follows the text, and says so with a `regime` marker, as for any change of its reader.
 
 **How it was checked.** 45,000 generated ledgers (2,500 as an honest writer writes them, 35,000 with one odd thing in them and 7,500 with two) were read by the tools of 2.5.3 and by these, under Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14 and 3.15. These give one answer for each ledger on all seven, and none stops them; on the 2,500 honest ones the answer is the one of 2.5.3. On 1,061 ledgers written before this rule (201,905 rows), no state and no verdict changed. The hashes of the test vectors were computed by a second implementation, written in JavaScript from the words.
 
-`tools/replay_state.py --as-of` refuses a time that has no UTC form between the years 1 and 9999 (exit 64); it ended in a traceback.
+`tools/replay_state.py --as-of` refuses a time that has no UTC form between the years 1 and 9999 (exit 64); it ended in a traceback. An outcome record finds the closure it names without a walk over every commitment, so replay stays linear in the length of the ledger.
 
 ## v2.5.3 — 2026-12-10 (the reference replay reads a time the same on every Python; 2.5.2 said it did, and it did not)
 

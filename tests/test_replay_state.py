@@ -461,7 +461,36 @@ class RowTests(unittest.TestCase):
         result, by = run(book)
         self.assertEqual([(o["id"], o["names"], o["code"]) for o in result["summary"]["orphans"]],
                          [(None, None, "E_REF_NOT_FOUND")])
-        self.assertEqual((by[cmt]["state"], by[cmt]["evidence_refs"], by[cmt]["attainment"]), ("closed", [], "unknown"))
+        self.assertEqual((by[cmt]["state"], by[cmt]["inadmissible"][0]["code"]), ("open", "E_MISSING_FIELD"))
+
+    def test_an_array_that_holds_no_reference_is_no_evidence(self):
+        for items, closed in (([False], False), ([{}], False), ([{"ns": "git"}], False), ([{"ns": "git", "id": 7}], False),
+                              ([], False), ({"ns": "git", "id": "a"}, False), ([None, {"ns": "git", "id": "a"}], True)):
+            book = Book()
+            _, cmt = opened(book)
+            book.add("close", "human:ana", "2026-12-07T18:20:00Z",
+                     {"kind": "verdict", "commitment": cmt, "evidence_refs": items})
+            _, by = run(book)
+            self.assertEqual((items, by[cmt]["state"]), (items, "closed" if closed else "open"))
+            self.assertEqual([r["code"] for r in by[cmt]["inadmissible"]], [] if closed else ["E_MISSING_FIELD"])
+
+    def test_an_outcome_record_finds_the_closure_it_names(self):
+        """By its id, the first commitment that a closure of that id closed, and no longer once it is reopened."""
+        book = Book()
+        mem, first = opened(book)
+        _, second = opened(book)
+        for cmt in (second, first):
+            book.add("close", "human:ana", "2026-12-07T18:10:00Z",
+                     {"kind": "verdict", "commitment": cmt, "evidence": mem}, row_id="op_same")
+        book.add("annotate", "human:eva", "2026-12-07T18:20:00Z",
+                 {"kind": "outcome", "target": "op_same", "value": "established"})
+        _, by = run(book)
+        self.assertEqual((by[first]["attainment"], by[second]["attainment"]), ("verified", "cited"))
+        book.add("reopen", "human:ana", "2026-12-07T18:30:00Z", {"kind": "reopen", "commitment": first})
+        book.add("annotate", "human:eva", "2026-12-07T18:40:00Z",
+                 {"kind": "outcome", "target": "op_same", "value": "established"})
+        _, by = run(book)
+        self.assertEqual((by[first]["attainment"], by[second]["attainment"]), (None, "verified"))
 
     def test_an_outcome_record_that_names_no_actor_verifies_nothing(self):
         for actor, attainment in (("human:eva", "verified"), (None, "cited"), (7, "cited"), ("", "cited")):

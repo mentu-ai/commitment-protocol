@@ -161,17 +161,6 @@ def _is_generation(stated, expected):
     return isinstance(stated, (int, float)) and not isinstance(stated, bool) and stated == expected
 
 
-def _has_evidence(payload):
-    evidence = payload.get("evidence")
-    if isinstance(evidence, str) and evidence:
-        return True
-    if isinstance(evidence, list) and any(isinstance(e, str) and e for e in evidence):
-        return True
-    if isinstance(payload.get("evidence_refs"), list) and payload["evidence_refs"]:
-        return True
-    return isinstance(payload.get("duplicate_of"), str) and bool(payload["duplicate_of"])
-
-
 class Commitment:
     def __init__(self, row, line):
         self.id = row.get("id")
@@ -207,6 +196,7 @@ def replay(path, as_of=None):
 
     commitments = {}
     order = []
+    closures = {}                 # id of a row that closed a commitment -> the commitments it closed
     seen_ids = {}                 # id -> line of the first row that carries it
     hashed_rows = []              # (line, hash, prevHash)
     unhashed_lines = set()
@@ -296,8 +286,10 @@ def replay(path, as_of=None):
         c = commitments.get(target)
         if c is None:
             if op == "annotate" and kind == "outcome" and target:
-                # An outcome record may name a closure; find its commitment.
-                c = next((commitments[i] for i in order if commitments[i].close_id == target), None)
+                # An outcome record may name a closure; find its commitment (the first, if two
+                # closures carry one id).
+                c = min((c for c in closures.get(target, ()) if c.close_id == target),
+                        key=lambda c: c.line, default=None)
             if c is None:
                 if op != "annotate":
                     orphans.append({"line": line, "id": row_id, "op": op, "names": target,
@@ -388,6 +380,7 @@ def replay(path, as_of=None):
                 c.outcome = as_text(payload.get("outcome"))
                 c.established_by = []
                 c.lines.add(line)
+                closures.setdefault(row_id, set()).add(c)
 
         elif op == "reopen":
             if c.state not in ("in_review", "closed"):
@@ -401,7 +394,7 @@ def replay(path, as_of=None):
         elif op == "close":
             if c.state == "closed":
                 refuse(c, "E_ALREADY_CLOSED")
-            elif not _has_evidence(payload):
+            elif not evidence_refs(payload):
                 refuse(c, "E_MISSING_FIELD")
             else:
                 c.state, c.closed_by, c.close_id, c.close_line = "closed", actor, row_id, line
@@ -414,6 +407,7 @@ def replay(path, as_of=None):
                 c.established_by = []
                 c.submitted = None
                 c.lines.add(line)
+                closures.setdefault(row_id, set()).add(c)
 
     placement = verify_ledger.placement(hashed_rows)
     detached_lines = {line for line, where in placement.items() if where == "detached"}

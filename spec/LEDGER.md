@@ -27,8 +27,7 @@ Each line is a complete JSON object representing one EpistemicSignal.
 
 Two readers that take different lines for rows compute different states and
 different verdicts from one file. This section says which line is a row. It
-changes no hash, and it changes nothing for a line that every JSON reader
-already read the same way.
+changes no hash.
 
 **Lines.** The file is UTF-8 without a byte order mark. A line ends at a line
 feed (U+000A), and the end of the file ends the last line. White space is
@@ -76,12 +75,15 @@ that is absent, and converts nothing: `"hash": 7` is no hash, and
 `"actor": ["human:ana"]` names nobody. An empty `hash`, an empty `prevHash` and
 an empty ID are absent too. Of an array only this is asked: that it is one. Its
 items are read where they are used, and an item of another type is passed over.
-Four fields need a sentence of their own:
+Five fields need a sentence of their own:
 
 - `payload.evidence` is a string and `trace.parent` is an array of strings, and
   a reader reads either field in both forms: one string is read as an array that
   holds it. At least one implementation has always written `payload.evidence` as
   an array.
+- An item of `payload.evidence_refs` is a reference when it is an object whose
+  `ns` is a string and whose `id` is a string that is not empty. An array that
+  holds no reference is no evidence.
 - A `claim` whose `generation` is present, is not `null` and is not the expected
   number is not admitted (`E_STALE_GENERATION`). `2` and `2.0` are the same
   number; `"2"` and `true` are no number.
