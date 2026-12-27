@@ -35,26 +35,25 @@ Prints, as JSON, the signal's roots, its citers, the citation count and the
 distinct support roots. Exit status: 0, or 64 on a usage error. SIGNAL_ID need
 not be in the ledger: an external source can be cited too.
 """
+import importlib.util
 import json
+import pathlib
 import sys
 
 LINEAGE_RELATIONS = ("cites", "extends", "refines")
+
+_spec = importlib.util.spec_from_file_location(
+    "verify_ledger", pathlib.Path(__file__).resolve().parent / "verify_ledger.py")
+verify_ledger = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(verify_ledger)
 
 
 def load(path):
     """Signals by ID, in ledger order. If an ID repeats, its first row is the signal."""
     ledger = {}
-    with open(path, "r", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                s = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(s, dict) and isinstance(s.get("id"), str):
-                ledger.setdefault(s["id"], s)
+    for _, row in verify_ledger.read_ledger(path):     # which line is a row: LEDGER.md, 2.5.4
+        if row is not None and verify_ledger.as_name(row.get("id")):
+            ledger.setdefault(row["id"], row)
     return ledger
 
 
@@ -62,9 +61,9 @@ def lineage_edges(signal):
     """The IDs a signal derives from: `trace.parent`, then cites/extends/refines targets."""
     trace = signal.get("trace")
     parents = trace.get("parent") if isinstance(trace, dict) else None
-    if isinstance(parents, str):
-        parents = [parents]
-    edges = [p for p in parents or [] if isinstance(p, str) and p]
+    if not isinstance(parents, list):
+        parents = [parents]     # one ID as text; anything else is passed over below
+    edges = [p for p in parents if isinstance(p, str) and p]
     relations = signal.get("relations")
     for r in relations if isinstance(relations, list) else []:
         if isinstance(r, dict) and r.get("type") in LINEAGE_RELATIONS:

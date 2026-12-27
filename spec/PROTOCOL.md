@@ -340,6 +340,10 @@ admitted**, and then changes nothing and is reported with the code that a
 governed writer would have returned. Two replays of the same ledger at the same
 as-of time give the same answer.
 
+Which line of the file is a row, and how a field of another type is read, is said
+in [LEDGER.md](./LEDGER.md) §Which line is a row (2.5.4). A line that is no row
+changes nothing, and replay reports how many there are.
+
 | Row | Admitted when | Effect |
 |-----|---------------|--------|
 | `commit` | its `id` is new | the commitment exists, `open`, with no holder |
@@ -417,7 +421,8 @@ rows before the submission, not rows before the approval.
     to an earlier row;
   - `verified`: cited, and an `outcome` record with `value: established`, by an
     actor other than the one that closed the commitment or last held it, names
-    the closure or the commitment.
+    the closure or the commitment. A record that names no actor verifies nothing
+    (2.5.4).
 - `gaps` is what the answer does not rest on. The list is closed:
 
 | Gap | Meaning |

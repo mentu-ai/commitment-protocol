@@ -23,6 +23,76 @@ Each line is a complete JSON object representing one EpistemicSignal.
 
 ---
 
+### Which line is a row (2.5.4)
+
+Two readers that take different lines for rows compute different states and
+different verdicts from one file. This section says which line is a row. It
+changes no hash, and it changes nothing for a line that every JSON reader
+already read the same way.
+
+**Lines.** The file is UTF-8 without a byte order mark. A line ends at a line
+feed (U+000A), and the end of the file ends the last line. White space is
+JSON's: space, tab, carriage return and line feed. So a file whose lines end in
+CR LF is read like one whose lines end in LF, and a carriage return alone ends
+no line. A line of white space only is blank: it is not a row, and it is not
+counted.
+
+**A row** is a line that holds one JSON object
+([RFC 8259](https://www.rfc-editor.org/rfc/rfc8259)), with nothing around it but
+white space, and that meets these conditions. They follow I-JSON
+([RFC 7493](https://www.rfc-editor.org/rfc/rfc7493)), the part of JSON that
+every reader reads the same.
+
+1. The line is valid UTF-8 and does not begin with a byte order mark.
+2. No object in it, at any depth, has two members with one name. Names are
+   compared by code point, after their escapes are read: `"id"` and
+   `"\u0069d"` are one name.
+3. No string in it, and no name, holds a surrogate without its pair
+   (`"\ud800"`).
+4. Every number in it, read as an IEEE 754 double, is finite. A line with
+   `1e999` is no row. (`NaN` and `Infinity` are not JSON at all.)
+5. Its arrays and objects nest at most 512 levels deep. The row itself is the
+   first level.
+
+An integer beyond 2^53 − 1 does not stop a line from being a row. The content
+hash keeps all its digits, but many readers lose the last ones, so a writer
+SHOULD write such a value as a string.
+
+**Any other line is no row.** A reader MUST NOT repair it or read a part of it.
+It changes no state and nothing can name it. If it carries a `hash`, that is no
+hash of the chain, and a later row whose `prevHash` names it has a missing
+ancestor. A reader MUST report how many such lines the file holds. A verifier
+reads such a line against the unhashed lane as it reads a row without a hash
+(§Chain integrity): before the lane was closed it is reported and is not fatal;
+after the lane was closed it is a chain violation.
+
+A writer MUST write only rows. When it appends to a file whose last line has no
+line feed, it ends that line first; otherwise two rows become one line that is
+no row.
+
+**A field of another type.** The tables below give each field a type. A reader
+reads a field whose value is `null`, or is of another type, as it reads a field
+that is absent, and converts nothing: `"hash": 7` is no hash, and
+`"actor": ["human:ana"]` names nobody. An empty `hash`, an empty `prevHash` and
+an empty ID are absent too. Of an array only this is asked: that it is one. Its
+items are read where they are used, and an item of another type is passed over.
+Four fields need a sentence of their own:
+
+- `payload.evidence` is a string and `trace.parent` is an array of strings, and
+  a reader reads either field in both forms: one string is read as an array that
+  holds it. At least one implementation has always written `payload.evidence` as
+  an array.
+- A `claim` whose `generation` is present, is not `null` and is not the expected
+  number is not admitted (`E_STALE_GENERATION`). `2` and `2.0` are the same
+  number; `"2"` and `true` are no number.
+- `closes_unhashed_lane` closes the lane when it is `true`, and on no other
+  value.
+
+[tests/row_vectors.json](../tests/row_vectors.json) holds lines of each kind,
+each with the answer, and for a row its content hash.
+
+---
+
 ## Signal Schema
 
 ### Identity
@@ -682,6 +752,33 @@ def compute_hash(signal):
 > (`examples/sample-ledger.jsonl`) are both computed with this
 > algorithm; run the verifier against a real `.mentu/ledger.jsonl` to confirm.
 
+**The same algorithm in words (2.5.4).** Languages write the same JSON value in
+different ways, so an implementation that does not use Python's `json` follows
+this. It is what the code above does.
+
+- **The object** that is hashed is the row with `hash` and `prevHash` set to the
+  empty string, and added when the row has none. It is written with no white
+  space and encoded in UTF-8.
+- **Members** of every object are sorted by name, by Unicode code point: not by
+  UTF-16 unit, and not by the rules of a locale.
+- **An integer**, a number written with no fraction and no exponent, keeps its
+  digits. `-0` is written `0`.
+- **Any other number** is written as the IEEE 754 double nearest to it (of two
+  equally near, the one whose last bit is 0), with the fewest digits that read
+  back as that double, and of two such texts the nearer. If its decimal exponent
+  is from −4 to 15 it is written without an exponent and with at least one digit
+  after the point (`1e2` as `100.0`, `-0.0` as `-0.0`); otherwise with an exponent
+  that has a sign and at least two digits, and no `.0` (`1e-05`, `1e+16`,
+  `1.5e+300`).
+- **A string** is written with `"` and `\` escaped; the characters U+0008,
+  U+0009, U+000A, U+000C and U+000D as `\b`, `\t`, `\n`, `\f` and `\r`; every
+  other character below U+0020 as `\u00` and two lower-case hexadecimal digits;
+  `/` as `\/`; and every other character as itself. Nothing is normalised.
+
+The numbers `1` and `1.0` are equal and are written differently, so two rows that
+differ only in that have different hashes. A writer hashes the row as it writes
+it.
+
 The `prevHash` field is the `hash` of the ledger head the signal was appended after. With one writer that is the line above it; with several, see §Chain integrity. For the first signal (genesis), `prevHash` is:
 
 ```
@@ -723,11 +820,16 @@ A conforming verifier classifies each row into exactly one of:
    MCP tool-call rows) live here. A verifier MUST count hashed and unhashed rows
    separately and MUST NOT report an unhashed row as a hash failure.
 
+When two rows carry the same hash, a `prevHash` that names it names the first of
+them (2.5.4). The rows are counted as any others are.
+
 #### Typed markers (v2.2)
 
 Two optional `op: annotate` markers convert previously-tolerated artifacts into
 checkable structure. Both are written through the hashed merkle path (`mentu
 ledger anchor` / `mentu ledger cutover`), so they are themselves chain anchors.
+A row of another operation that carries one of these kinds is no marker, and the
+same holds for the markers of 2.5 below (2.5.4).
 
 - **`session_anchor`** (`payload.kind: "session_anchor"`) — documents an
   intentional re-anchor (e.g. resuming against a ledger a different machine
@@ -742,11 +844,12 @@ ledger anchor` / `mentu ledger cutover`), so they are themselves chain anchors.
   migrated onto a hashed append path.
 
 A conforming verifier fails a ledger on any content-hash mismatch, any break
-(missing ancestor after the genesis anchor), or any unhashed row after a
-`lane_cutover`. Forks, the genesis/import anchor, and pre-cutover unhashed rows
-are reported but never fatal under the default profile. The reference
-implementation is `tools/verify_ledger.py`; run it against a real
-`.mentu/ledger.jsonl`, always with an explicit path.
+(missing ancestor after the genesis anchor), or any unhashed row, or line that is
+no row, after a `lane_cutover`. Forks, the genesis/import anchor, pre-cutover
+unhashed rows and pre-cutover lines that are no row are reported but never fatal
+under the default profile. The reference implementation is
+`tools/verify_ledger.py`; run it against a real `.mentu/ledger.jsonl`, always
+with an explicit path.
 
 #### Verdict and coverage (v2.3)
 
@@ -764,8 +867,8 @@ places every hashed row relative to the ancestry of the last hashed row:
   A restarted history and rewired parent pointers both look like this; a
   verifier cannot tell which.
 
-It MUST report these counts and MUST return one of three verdicts under a named
-profile, never a bare "valid":
+It MUST report these counts, and how many lines are no row, and MUST return one
+of three verdicts under a named profile, never a bare "valid":
 
 | Verdict | Meaning | Exit |
 |---|---|---|

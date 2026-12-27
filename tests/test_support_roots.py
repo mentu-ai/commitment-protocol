@@ -235,5 +235,31 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(out["support"], 0)
 
 
+class RowTests(unittest.TestCase):
+    def test_a_line_that_is_no_row_is_no_signal(self):
+        """Which line is a row is one rule for every tool (LEDGER.md, 2.5.4)."""
+        rows = [json.dumps(r) for r in (signal("A"), signal("X"), signal("B", ["A", "X"], [("cites", "A")]))]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "ledger.jsonl"
+            path.write_text("\n".join(rows))
+            self.assertEqual(support_roots.report(support_roots.load(path), "A")["support"], 1)
+            path.write_text("\n".join([rows[0], rows[1], rows[2][:-1] + ', "id": "B"}', "[]", "\ufeff" + rows[2]]),
+                            encoding="utf-8")
+            self.assertEqual(list(support_roots.load(path)), ["A", "X"])
+
+    def test_a_parent_is_a_list_of_ids_or_one_id(self):
+        """`trace.parent` is read in both forms, and a value of another type is absent."""
+        for parent, edges in ((["A", 7, "", None, "X"], ["A", "X"]), ("A", ["A"]), ("", []), (None, []),
+                              (7, []), (True, []), ({"A": 1}, [])):
+            row = dict(signal("B"), trace={"parent": parent})
+            self.assertEqual(support_roots.lineage_edges(row), edges, parent)
+
+    def test_an_empty_id_is_no_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "ledger.jsonl"
+            path.write_text("\n".join(json.dumps(r) for r in (signal(""), signal("A"), signal(["A"]))))
+            self.assertEqual(list(support_roots.load(path)), ["A"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,7 @@ import datetime
 import importlib.util
 import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -383,6 +384,103 @@ class TimeTests(unittest.TestCase):
         claim(book, cmt, "agent:b", "2026-12-07T18:30:00.5Z", generation=2, takes_over=first)
         _, by_id = run(book)
         self.assertEqual((by_id[cmt]["holder"], by_id[cmt]["generation"]), ("agent:b", 2))
+
+
+class RowTests(unittest.TestCase):
+    """2.5.4: which line is a row, and a field of another type."""
+
+    def test_a_line_that_is_no_row_changes_nothing_and_is_counted(self):
+        book = Book()
+        _, cmt = opened(book)
+        claim(book, cmt, "agent:a", "2026-12-07T18:10:00Z")
+        rows = book.text().encode("utf-8")
+        release = json.dumps({"id": "op_x", "op": "release", "ts": "2026-12-07T18:20:00Z", "actor": "agent:a",
+                              "payload": {"kind": "release", "commitment": cmt}}).encode("utf-8")
+        for line in (release[:-1], b"\xef\xbb\xbf" + release, release[:-1] + b',"n":NaN}', release[:-1] + b',"n":1e999}',
+                     release[:-1] + b',"op":"release"}', release[:-1] + b',"n":"\\ud800"}', release[:-1] + b',"n":"\xff"}',
+                     release[:-1] + b',"n":' + b"9" * 5000 + b"}", release[:-1] + b',"n":' + b"[" * 600 + b"]" * 600 + b"}",
+                     release + b"\r" + release):
+            with self.subTest(line[-24:]), tempfile.TemporaryDirectory() as tmp:
+                path = pathlib.Path(tmp) / "ledger.jsonl"
+                path.write_bytes(rows + line + b"\n")
+                result = replay_state.replay(str(path), AS_OF)
+                self.assertEqual(result["commitments"][0]["state"], "claimed")
+                self.assertEqual(result["summary"]["unreadable_lines"], 1)
+                path.write_bytes(rows + b"\r\n" + release + b" \r\n")
+                result = replay_state.replay(str(path), AS_OF)
+                self.assertEqual(result["commitments"][0]["state"], "open")
+                self.assertEqual(result["summary"]["unreadable_lines"], 0)
+
+    def test_a_field_of_another_type_reads_as_absent(self):
+        for value in (7, 1.5, True, ["agent:a"], {"a": 1}, None):
+            with self.subTest(value):
+                book = Book()
+                mem, cmt = opened(book)
+                claim(book, cmt, value, "2026-12-07T18:10:00Z", lease_until=value, takes_over=value)
+                _, by = run(book)
+                self.assertEqual((by[cmt]["state"], by[cmt]["holder"], by[cmt]["lease_until"]), ("claimed", None, None))
+                claim(book, cmt, "agent:b", "2026-12-07T18:20:00Z")
+                book.add("close", "agent:b", "2026-12-07T18:30:00Z",
+                         {"kind": "verdict", "commitment": cmt, "evidence": mem, "outcome": value})
+                book.add("reopen", "agent:b", "2026-12-07T18:40:00Z", {"kind": "reopen", "commitment": cmt})
+                book.rows[-1]["op"] = value
+                result, by = run(book)
+                self.assertEqual((by[cmt]["state"], by[cmt]["outcome"]), ("closed", None))
+                book.add("commit", "agent:b", "2026-12-07T18:50:00Z", {"body": "do"}, row_id="x")
+                book.rows[-1]["id"] = value
+                result, _ = run(book)
+                self.assertEqual([o["code"] for o in result["summary"]["orphans"]], ["E_MISSING_FIELD"])
+
+    def test_a_hash_of_another_type_is_no_hash(self):
+        for value in (7, True, ["0" * 64], {"a": 1}, None, ""):
+            book = Book()
+            _, cmt = opened(book)
+            head = book.rows[-1]["hash"]
+            claim(book, cmt, "agent:a", "2026-12-07T18:10:00Z")
+            book.rows[-1]["hash"] = value
+            result, by = run(book)
+            self.assertEqual(result["summary"]["as_of_head"], head)
+            self.assertIn("unhashed_rows", by[cmt]["gaps"])
+
+    def test_a_generation_is_a_number(self):
+        for value, admitted in ((1, True), (1.0, True), (None, True), (2, False), ("1", False), (True, False), ([1], False)):
+            book = Book()
+            _, cmt = opened(book)
+            claim(book, cmt, "agent:a", "2026-12-07T18:10:00Z", generation=value)
+            _, by = run(book)
+            self.assertEqual((value, by[cmt]["state"]), (value, "claimed" if admitted else "open"))
+            self.assertEqual([r["code"] for r in by[cmt]["inadmissible"]], [] if admitted else ["E_STALE_GENERATION"])
+
+    def test_an_empty_id_names_nothing(self):
+        book = Book()
+        mem, cmt = opened(book)
+        book.add("claim", "agent:a", "2026-12-07T18:10:00Z", {"kind": "claim", "commitment": ""})
+        book.rows[-1]["id"] = ""
+        book.add("close", "human:ana", "2026-12-07T18:20:00Z",
+                 {"kind": "verdict", "commitment": cmt, "evidence_refs": [{"ns": "git", "id": ""}]})
+        result, by = run(book)
+        self.assertEqual([(o["id"], o["names"], o["code"]) for o in result["summary"]["orphans"]],
+                         [(None, None, "E_REF_NOT_FOUND")])
+        self.assertEqual((by[cmt]["state"], by[cmt]["evidence_refs"], by[cmt]["attainment"]), ("closed", [], "unknown"))
+
+    def test_an_outcome_record_that_names_no_actor_verifies_nothing(self):
+        for actor, attainment in (("human:eva", "verified"), (None, "cited"), (7, "cited"), ("", "cited")):
+            book = Book()
+            mem, cmt = opened(book)
+            close = book.add("close", "human:ana", "2026-12-07T18:10:00Z",
+                             {"kind": "verdict", "commitment": cmt, "evidence": mem})
+            book.add("annotate", actor, "2026-12-07T18:20:00Z",
+                     {"kind": "outcome", "target": close, "value": "established"})
+            _, by = run(book)
+            self.assertEqual((actor, by[cmt]["attainment"]), (actor, attainment))
+
+    def test_a_time_with_no_utc_form_is_refused_and_not_a_traceback(self):
+        for value in ("0001-01-01T00:00:00+00:01", "9999-12-31T23:59:59-00:01", "tomorrow", ""):
+            done = subprocess.run([sys.executable, str(ROOT / "tools" / "replay_state.py"), "--as-of", value, str(EXAMPLE)],
+                                  capture_output=True, text=True)
+            self.assertEqual((value, done.returncode, "Traceback" in done.stderr), (value, 64, False))
+        first = datetime.datetime(1, 1, 1, tzinfo=datetime.timezone.utc)
+        self.assertEqual(replay_state.format_time(first), "0001-01-01T00:00:00Z")
 
 
 class LedgerLevelTests(unittest.TestCase):

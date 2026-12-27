@@ -1,4 +1,5 @@
 """Tests for the reference verifier (spec/LEDGER.md, Verdict and coverage)."""
+import base64
 import copy
 import importlib.util
 import json
@@ -100,6 +101,107 @@ class VerdictTests(unittest.TestCase):
     def test_sample_ledger_is_verified(self):
         result = verify_ledger.verify(str(ROOT / "examples" / "sample-ledger.jsonl"))
         self.assertEqual(result["verdict"], "verified")
+
+
+class RowTests(unittest.TestCase):
+    """Which line is a row (LEDGER.md, 2.5.4)."""
+
+    vectors = json.loads((ROOT / "tests" / "row_vectors.json").read_text(encoding="ascii"))
+
+    @staticmethod
+    def data(vector):
+        return base64.b64decode(vector["base64"]) if "base64" in vector else vector["text"].encode("utf-8")
+
+    def verify(self, data, profile="v2.2"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "ledger.jsonl"
+            path.write_bytes(data)
+            return verify_ledger.verify(str(path), profile)
+
+    def test_the_lines_that_are_rows_and_their_hashes(self):
+        for vector in self.vectors["rows"]:
+            with self.subTest(vector["name"]):
+                row = verify_ledger.read_row(self.data(vector))
+                self.assertIsInstance(row, dict)
+                self.assertEqual(verify_ledger.content_hash(row), vector["hash"])
+
+    def test_the_lines_that_are_no_row(self):
+        for vector in self.vectors["no_rows"]:
+            with self.subTest(vector["name"]):
+                self.assertIsNone(verify_ledger.read_row(self.data(vector)))
+
+    def test_the_lines_of_a_file(self):
+        for vector in self.vectors["files"]:
+            with self.subTest(vector["name"]), tempfile.TemporaryDirectory() as tmp:
+                path = pathlib.Path(tmp) / "ledger.jsonl"
+                path.write_bytes(self.data(vector))
+                read = list(verify_ledger.read_ledger(str(path)))
+                self.assertEqual([n for n, row in read if row is not None], vector["rows"])
+                self.assertEqual([n for n, row in read if row is None], vector["no_row"])
+
+    def test_no_line_stops_the_verifier(self):
+        """Neither the depth nor the length of a line decides whether the tool answers."""
+        good = json.dumps(chain(1)[0]).encode()
+        for line in (b"[" * 1000000, b'{"a":' * 200000, b'{"a":' + b"9" * 1000000 + b"}", b"\\" * 100000,
+                     b'"' + b"\\" * 100001, b'{"a":"' + b"[" * 1000000):
+            result = self.verify(good + b"\n" + line + b"\n")
+            self.assertEqual((result["verdict"], result["signals_total"], result["unreadable_lines"]), ("verified", 1, 1))
+
+    def test_a_line_that_is_no_row_is_counted_and_not_fatal_while_the_lane_is_open(self):
+        lines = [json.dumps(r).encode() for r in chain(2)]
+        result = self.verify(lines[0] + b"\nnot a row\n\n" + lines[1] + b"\n")
+        self.assertEqual(result["verdict"], "verified")
+        self.assertEqual((result["signals_total"], result["unhashed"]), (2, 0))
+        self.assertEqual((result["unreadable_lines"], result["unreadable_post_cutover"]), (1, 0))
+        self.assertEqual(result["first_unreadable_line"], 2)
+
+    def test_after_the_lane_is_closed_it_fails_the_ledger(self):
+        head = chain(1)[0]
+        for payload in ({"body": "closed", "kind": "lane_cutover"},
+                        {"body": "closed", "kind": "regime", "regime": {"closes_unhashed_lane": True}}):
+            marker = {"id": "ann_00000002", "op": "annotate", "ts": head["ts"], "actor": "human:test",
+                      "workspace": "test", "payload": payload, "prevHash": head["hash"], "hash": ""}
+            marker["hash"] = verify_ledger.content_hash(marker)
+            sound = json.dumps(head).encode() + b"\n" + json.dumps(marker).encode() + b"\n"
+            self.assertEqual(self.verify(sound)["verdict"], "verified")
+            result = self.verify(sound + b"{\n")
+            self.assertEqual((result["verdict"], result["unreadable_post_cutover"]), ("failed", 1))
+            self.assertEqual(self.verify(b"{\n" + sound)["verdict"], "verified")
+
+    def test_a_row_made_unreadable_is_missed_by_the_row_after_it(self):
+        lines = [json.dumps(r).encode() for r in chain(3)]
+        lines[1] = lines[1].replace(b'"op":', b'"op": "capture", "op":')
+        result = self.verify(b"\n".join(lines) + b"\n")
+        self.assertEqual((result["verdict"], result["chain_breaks"], result["unreadable_lines"]), ("failed", 1, 1))
+
+    def test_only_an_annotation_is_a_marker(self):
+        head = chain(1)[0]
+        unhashed = {"id": "ann_00000009", "op": "annotate", "actor": "hook:test", "payload": {"body": "x"}}
+        for op, verdict in (("annotate", "failed"), ("capture", "verified")):
+            marker = {"id": "mem_00000002", "op": op, "ts": head["ts"], "actor": "human:test", "workspace": "test",
+                      "payload": {"body": "closed", "kind": "lane_cutover"}, "prevHash": head["hash"], "hash": ""}
+            marker["hash"] = verify_ledger.content_hash(marker)
+            result = self.verify("".join(json.dumps(r) + "\n" for r in (head, marker, unhashed)).encode())
+            self.assertEqual((op, result["verdict"]), (op, verdict))
+            self.assertEqual(result["cutover_present"], op == "annotate")
+
+    def test_a_field_of_another_type_reads_as_absent(self):
+        rows = chain(2)
+        for value in (7, True, None, ["0" * 64], {"a": 1}, ""):
+            with self.subTest(value):
+                other = dict(rows[1], hash=value, prevHash=value)
+                result = self.verify("".join(json.dumps(r) + "\n" for r in (rows[0], other)).encode())
+                self.assertEqual((result["hashed"], result["unhashed"], result["verdict"]), (1, 1, "verified"))
+        closing = {"id": "ann_00000002", "op": "annotate", "payload": {"kind": "regime", "regime": {}}}
+        for value, closes in ((True, True), (False, False), (1, False), ("true", False), (None, False)):
+            closing["payload"]["regime"]["closes_unhashed_lane"] = value
+            self.assertEqual(self.verify(json.dumps(closing).encode())["cutover_present"], closes)
+
+    def test_a_hash_on_two_rows_names_the_first(self):
+        rows = chain(3)
+        twice = self.verify("".join(json.dumps(r) + "\n" for r in (rows[0], rows[1], rows[1], rows[2])).encode())
+        self.assertEqual((twice["verdict"], twice["coverage"]["canonical_rows"], twice["coverage"]["fork_rows"]),
+                         ("verified", 3, 1))
 
 
 class CommandLineTests(unittest.TestCase):
