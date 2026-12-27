@@ -29,6 +29,7 @@ Exit status: 0 when the ledger was read; 64 on a usage error. This tool reports
 state. It does not verify the chain: run verify_ledger.py for that.
 """
 import datetime
+import heapq
 import importlib.util
 import json
 import pathlib
@@ -189,6 +190,13 @@ class Commitment:
         return until is not None and moment is not None and moment >= until
 
 
+def _first_closed_by(row_id, closed):
+    """The first of the commitments that closures of one id closed, less those reopened since."""
+    while closed and closed[0][1].close_id != row_id:
+        heapq.heappop(closed)
+    return closed[0][1] if closed else None
+
+
 def replay(path, as_of=None):
     """Replay a ledger. Returns {"summary": ..., "commitments": [...]}."""
     as_of_given = as_of is not None
@@ -196,7 +204,7 @@ def replay(path, as_of=None):
 
     commitments = {}
     order = []
-    closures = {}                 # id of a row that closed a commitment -> the commitments it closed
+    closures = {}                 # id of a row that closed -> heap of (line, commitment) it closed
     seen_ids = {}                 # id -> line of the first row that carries it
     hashed_rows = []              # (line, hash, prevHash)
     unhashed_lines = set()
@@ -286,10 +294,8 @@ def replay(path, as_of=None):
         c = commitments.get(target)
         if c is None:
             if op == "annotate" and kind == "outcome" and target:
-                # An outcome record may name a closure; find its commitment (the first, if two
-                # closures carry one id).
-                c = min((c for c in closures.get(target, ()) if c.close_id == target),
-                        key=lambda c: c.line, default=None)
+                # An outcome record may name a closure; find its commitment.
+                c = _first_closed_by(target, closures.get(target))
             if c is None:
                 if op != "annotate":
                     orphans.append({"line": line, "id": row_id, "op": op, "names": target,
@@ -380,7 +386,7 @@ def replay(path, as_of=None):
                 c.outcome = as_text(payload.get("outcome"))
                 c.established_by = []
                 c.lines.add(line)
-                closures.setdefault(row_id, set()).add(c)
+                heapq.heappush(closures.setdefault(row_id, []), (c.line, c))
 
         elif op == "reopen":
             if c.state not in ("in_review", "closed"):
@@ -407,7 +413,7 @@ def replay(path, as_of=None):
                 c.established_by = []
                 c.submitted = None
                 c.lines.add(line)
-                closures.setdefault(row_id, set()).add(c)
+                heapq.heappush(closures.setdefault(row_id, []), (c.line, c))
 
     placement = verify_ledger.placement(hashed_rows)
     detached_lines = {line for line, where in placement.items() if where == "detached"}

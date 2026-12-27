@@ -491,6 +491,12 @@ class RowTests(unittest.TestCase):
                  {"kind": "outcome", "target": "op_same", "value": "established"})
         _, by = run(book)
         self.assertEqual((by[first]["attainment"], by[second]["attainment"]), (None, "verified"))
+        book.add("close", "human:ana", "2026-12-07T18:50:00Z",
+                 {"kind": "verdict", "commitment": first, "evidence": mem}, row_id="op_same")
+        book.add("annotate", "human:eva", "2026-12-07T19:00:00Z",
+                 {"kind": "outcome", "target": "op_same", "value": "established"})
+        _, by = run(book)
+        self.assertEqual((by[first]["attainment"], by[second]["attainment"]), ("verified", "verified"))
 
     def test_an_outcome_record_that_names_no_actor_verifies_nothing(self):
         for actor, attainment in (("human:eva", "verified"), (None, "cited"), (7, "cited"), ("", "cited")):
