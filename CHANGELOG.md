@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+No spec file, tool or test changes.
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) says what a correction (a patch version) may change. Where the entry for 2.5.4 says that CONTRIBUTING.md calls its change breaking, it means the text before this one.
+- An erratum to the entry for 2.5.3. Its last sentence says that the replay's output changes only for a time that two versions of Python read differently. It also changes for the three forms that 2.5.2 had stopped reading, which that entry names.
+
 ## v2.5.4 — 2026-12-27 (one rule for which line of the file is a row, and the reference tools read by it)
 
 Found by comparing the reference tools with another implementation on 45,000 generated ledgers. No ledger is rewritten, and no hash changes. The reader rules stay `2.5`.
